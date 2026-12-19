@@ -69,7 +69,7 @@ func Run(parent context.Context, opts RunOptions) error {
 		MaxAge:     cfg.Log.MaxAgeDays,
 		Compress:   cfg.Log.Compress,
 	}
-	defer logWriter.Close()
+	defer func() { _ = logWriter.Close() }()
 	logger := slog.New(logging.NewHandler(io.MultiWriter(os.Stdout, logWriter), parseLevel(cfg.Log.Level)))
 	slog.SetDefault(logger)
 
@@ -233,8 +233,8 @@ func buildWSEndpoints(addr net.Addr, path string) ([]api.TransportEndpoint, stri
 	urlFor := func(h string) string {
 		return "ws://" + net.JoinHostPort(h, port) + path
 	}
-	switch {
-	case host == "" || host == "0.0.0.0" || host == "::":
+	switch host {
+	case "", "0.0.0.0", "::":
 		loopback := urlFor("127.0.0.1")
 		endpoints := []api.TransportEndpoint{{Scope: "loopback", URL: loopback}}
 		if ip := localIP(); ip != "" && ip != "127.0.0.1" {
@@ -279,7 +279,7 @@ func displayHostPort(addr string) string {
 func localIP() string {
 	conn, err := net.DialTimeout("udp", "8.8.8.8:80", 500*time.Millisecond)
 	if err == nil {
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		if a, ok := conn.LocalAddr().(*net.UDPAddr); ok && a.IP != nil && !a.IP.IsUnspecified() {
 			return a.IP.String()
 		}

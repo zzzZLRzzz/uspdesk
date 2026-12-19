@@ -88,7 +88,7 @@ func (a *Agent) runOnce(ctx context.Context) error {
 		}
 		return fmt.Errorf("dial failed: %w", err)
 	}
-	defer conn.CloseNow()
+	defer func() { _ = conn.CloseNow() }()
 	stop := context.AfterFunc(ctx, func() { _ = conn.CloseNow() })
 	defer stop()
 

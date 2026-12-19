@@ -67,7 +67,7 @@ func TestStatusAndIdentityEditing(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "uspdesk-test") {
 		t.Fatalf("index status=%d body=%q", resp.StatusCode, body)
 	}
@@ -80,7 +80,7 @@ func TestStatusAndIdentityEditing(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || st["controller_id"] != endpointID || st["plaintext"] != true {
 		t.Fatalf("unexpected status: code=%d body=%+v", resp.StatusCode, st)
 	}
@@ -103,7 +103,7 @@ func TestStatusAndIdentityEditing(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, _ = io.ReadAll(resp.Body)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || strings.TrimSpace(string(body)) != `{"devices":[]}` {
 		t.Fatalf("devices body=%q code=%d", body, resp.StatusCode)
 	}
@@ -115,7 +115,7 @@ func TestStatusAndIdentityEditing(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, _ = io.ReadAll(resp.Body)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusNotFound || !strings.Contains(string(body), "device not found") {
 		t.Fatalf("unknown device response code=%d body=%q", resp.StatusCode, body)
 	}
@@ -128,7 +128,7 @@ func TestStatusAndIdentityEditing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer r.Body.Close()
+		defer func() { _ = r.Body.Close() }()
 		b, _ := io.ReadAll(r.Body)
 		return r.StatusCode, string(b)
 	}
@@ -151,7 +151,7 @@ func TestStatusAndIdentityEditing(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, _ = io.ReadAll(resp.Body)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if !strings.Contains(string(body), "self::edited-controller") {
 		t.Fatalf("GET identity body=%q", body)
 	}
@@ -181,7 +181,7 @@ func TestConfigEditingWS(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		b, _ := io.ReadAll(resp.Body)
 		return resp.StatusCode, string(b)
 	}
@@ -250,7 +250,7 @@ func TestLogsTail(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		var body struct {
 			Path  string   `json:"path"`
 			Lines []string `json:"lines"`

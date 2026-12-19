@@ -92,10 +92,10 @@ var allowedSchemes = map[string]bool{
 // A-02/R-ARC.5 and R-ARC.6 (instance-id), and A-04/R-ARC.3 (reserved OUI and PEN).
 func Validate(endpointID string) error {
 	if endpointID == "" {
-		return errors.New("Endpoint ID must not be empty")
+		return errors.New("endpoint ID must not be empty")
 	}
 	if strings.TrimSpace(endpointID) != endpointID {
-		return errors.New("Endpoint ID must not have leading or trailing whitespace")
+		return errors.New("endpoint ID must not have leading or trailing whitespace")
 	}
 	parts := strings.Split(endpointID, ":")
 	if len(parts) != 3 {

@@ -128,7 +128,7 @@ func TestHandshakeRequiresV1USPSubprotocol(t *testing.T) {
 	if err != nil {
 		t.Fatalf("handshake with v1.usp failed: %v (resp=%v)", err, resp)
 	}
-	defer conn.CloseNow()
+	defer func() { _ = conn.CloseNow() }()
 	if conn.Subprotocol() != "v1.usp" {
 		t.Fatalf("negotiated subprotocol = %q", conn.Subprotocol())
 	}
@@ -158,7 +158,7 @@ func TestServerEchoesPingPayloadInPong(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.CloseNow()
+	defer func() { _ = conn.CloseNow() }()
 	waitEvent(t, h.opened, "OnOpen")
 
 	// Ping only completes when a concurrent Reader processes a pong that
@@ -191,7 +191,7 @@ func TestServerPingsKeepConnectionAlive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.CloseNow()
+	defer func() { _ = conn.CloseNow() }()
 	waitEvent(t, h.opened, "OnOpen")
 
 	// A coder/websocket client answers server pings while it is reading.
@@ -237,7 +237,7 @@ func TestServerClosesWhenPongTimesOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.CloseNow()
+	defer func() { _ = conn.CloseNow() }()
 	waitEvent(t, h.opened, "OnOpen")
 
 	// Never read from the client conn, so it never answers the server ping.
@@ -265,7 +265,7 @@ func TestClose1003OnInvalidFrames(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer conn.CloseNow()
+			defer func() { _ = conn.CloseNow() }()
 			waitEvent(t, h.opened, "OnOpen")
 			writeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			err = conn.Write(writeCtx, tc.msgType, tc.data())
@@ -290,7 +290,7 @@ func TestLargeFragmentedBinaryRecordReassembled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.CloseNow()
+	defer func() { _ = conn.CloseNow() }()
 	waitEvent(t, h.opened, "OnOpen")
 
 	payload := bytes.Repeat([]byte("uspdesk-fragment-"), 3000)
