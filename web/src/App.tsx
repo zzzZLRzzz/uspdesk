@@ -1,0 +1,1081 @@
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+
+type Op =
+  | 'get'
+  | 'get_supported_dm'
+  | 'get_instances'
+  | 'get_supported_protocol'
+  | 'set'
+  | 'add'
+  | 'delete'
+  | 'operate';
+
+type View = 'device' | 'trace' | 'logs' | 'history' | 'settings';
+
+const OPS: { value: Op; label: string }[] = [
+  { value: 'get', label: 'Get' },
+  { value: 'get_supported_dm', label: 'GetSupportedDM' },
+  { value: 'get_instances', label: 'GetInstances' },
+  { value: 'get_supported_protocol', label: 'GetSupportedProtocol' },
+  { value: 'set', label: 'Set' },
+  { value: 'add', label: 'Add' },
+  { value: 'delete', label: 'Delete' },
+  { value: 'operate', label: 'Operate' },
+];
+
+const TEMPLATES: Record<Op, string> = {
+  get: JSON.stringify(
+    {
+      param_paths: ['Device.DeviceInfo.', 'Device.WiFi.Radio.1.Channel'],
+      max_depth: 0,
+    },
+    null,
+    2,
+  ),
+  get_supported_dm: JSON.stringify(
+    {
+      obj_paths: ['Device.'],
+      first_level_only: false,
+      return_commands: true,
+      return_events: true,
+      return_params: true,
+      return_unique_key_sets: true,
+    },
+    null,
+    2,
+  ),
+  get_instances: JSON.stringify(
+    {
+      obj_paths: ['Device.WiFi.Radio.', 'Device.WiFi.SSID.'],
+      first_level_only: false,
+    },
+    null,
+    2,
+  ),
+  get_supported_protocol: JSON.stringify({}, null, 2),
+  set: JSON.stringify(
+    {
+      allow_partial: false,
+      update_objs: [
+        {
+          obj_path: 'Device.WiFi.Radio.1.',
+          param_settings: [{ param: 'Enable', value: 'false', required: false }],
+        },
+      ],
+    },
+    null,
+    2,
+  ),
+  add: JSON.stringify(
+    {
+      allow_partial: false,
+      create_objs: [
+        {
+          obj_path: 'Device.WiFi.SSID.',
+          param_settings: [
+            { param: 'SSID', value: 'Guest', required: true },
+            { param: 'Enable', value: 'true', required: false },
+          ],
+        },
+      ],
+    },
+    null,
+    2,
+  ),
+  delete: JSON.stringify(
+    {
+      allow_partial: false,
+      obj_paths: ['Device.WiFi.SSID.3.'],
+    },
+    null,
+    2,
+  ),
+  operate: JSON.stringify(
+    {
+      command: 'Device.WiFi.Radio.1.GetStatistics()',
+      command_key: 'cmd-1',
+      send_resp: true,
+      input_args: {},
+    },
+    null,
+    2,
+  ),
+};
+
+interface Device {
+  endpoint_id: string;
+  conn_type: string;
+  long_conn_status: boolean;
+  mtp_conn_status: boolean;
+  remote_addr: string;
+  connected_at?: string;
+  session_mode: string;
+  version?: string;
+}
+
+function deviceKey(d: Device): string {
+  return `${d.conn_type}:${d.endpoint_id}`;
+}
+
+function deviceName(d: Device): string {
+  return `${d.endpoint_id}-(${d.conn_type})`;
+}
+
+interface HistoryEntry {
+  id: string;
+  device_id: string;
+  op: string;
+  msg_id: string;
+  ok: boolean;
+  status: string;
+  error_code?: number;
+  error_msg?: string;
+  request_json?: string;
+  response_json?: string;
+  duration_ms: number;
+  created_at: string;
+}
+
+interface TraceEntry {
+  id: number;
+  time: string;
+  direction: string;
+  conn_id?: string;
+  device_id?: string;
+  from_id?: string;
+  to_id?: string;
+  record_type: string;
+  size: number;
+  content_json?: string;
+}
+
+interface StatusInfo {
+  version: string;
+  controller_id: string;
+  ui_addr: string;
+  mock_agent_enabled: boolean;
+  plaintext: boolean;
+  data_dir: string;
+  config_path: string;
+  identity_path: string;
+  transports: TransportStatus[];
+}
+
+interface TransportEndpoint {
+  scope: 'loopback' | 'lan' | 'address' | string;
+  url: string;
+}
+
+interface TransportStatus {
+  type: string;
+  enabled: boolean;
+  listening: boolean;
+  listen?: string;
+  path?: string;
+  endpoints?: TransportEndpoint[];
+}
+
+interface WSConfig {
+  enabled: boolean;
+  listen: string;
+  path: string;
+  ping_interval_seconds: number;
+  pong_timeout_seconds: number;
+  single_session_policy: string;
+}
+
+interface AppConfig {
+  server: {
+    ui: { listen: string };
+    transports: {
+      ws: WSConfig;
+      wss: Record<string, unknown>;
+      mqtt: Record<string, unknown>;
+    };
+  };
+  log: { level: string };
+  mock_agent: { enabled: boolean; endpoint_id: string };
+  protocol: { integrity: boolean };
+}
+
+interface Msg {
+  kind: 'ok' | 'error';
+  text: string;
+}
+
+const SCOPE_LABELS: Record<string, string> = {
+  loopback: 'Loopback',
+  lan: 'LAN',
+  address: 'Address',
+};
+
+const SCOPE_HINTS: Record<string, string> = {
+  loopback: 'Same host only (used by the built-in Mock Agent)',
+  lan: 'Reachable by devices on the same LAN',
+  address: 'WS transport is bound to this explicit address',
+};
+
+async function api<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    credentials: 'same-origin',
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers || {}),
+    },
+  });
+  const text = await res.text();
+  let data: unknown = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = text;
+    }
+  }
+  if (!res.ok) {
+    const msg =
+      data && typeof data === 'object' && 'error' in data
+        ? String((data as { error: unknown }).error)
+        : `HTTP ${res.status}`;
+    throw new Error(msg);
+  }
+  return data as T;
+}
+
+function fullTime(iso?: string): string {
+  if (!iso) return '-';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('en-GB', { hour12: false });
+}
+
+function statusLabel(entry: HistoryEntry): string {
+  if (entry.ok) return 'ok';
+  if (entry.status === 'timeout') return 'timeout';
+  if (entry.status === 'canceled') return 'canceled';
+  if (entry.status === 'send_failed') return 'send failed';
+  if (entry.status === 'disconnected') return 'disconnected';
+  if (entry.status === 'error' && entry.error_code) {
+    return `error ${entry.error_code}`;
+  }
+  return entry.status || 'failed';
+}
+
+function statusPillClass(entry: HistoryEntry): string {
+  if (entry.ok) return 'ok';
+  if (entry.status === 'timeout' || entry.status === 'canceled') return 'warn';
+  return 'err';
+}
+
+function logLineClass(line: string): string {
+  const m = /\s(DEBUG|INFO|WARN|ERROR)\s/.exec(line);
+  return m ? `level-${m[1].toLowerCase()}` : '';
+}
+
+export default function App() {
+  const [status, setStatus] = useState<StatusInfo | null>(null);
+  const [view, setView] = useState<View>('device');
+  const [infoOpen, setInfoOpen] = useState(false);
+  const [devices, setDevices] = useState<Device[]>([]);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [trace, setTrace] = useState<TraceEntry[]>([]);
+  const [recordDir, setRecordDir] = useState<'all' | 'in' | 'out'>('all');
+  const [logs, setLogs] = useState<string[]>([]);
+  const [logPath, setLogPath] = useState('');
+  const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
+  const [expandedTraceId, setExpandedTraceId] = useState<number | null>(null);
+  const [op, setOp] = useState<Op>('get');
+  const [argsText, setArgsText] = useState<string>(TEMPLATES.get);
+  const [sending, setSending] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [result, setResult] = useState<HistoryEntry | null>(null);
+  const [resultTab, setResultTab] = useState<'response' | 'request'>('response');
+  const [identityInput, setIdentityInput] = useState('');
+  const [identityMsg, setIdentityMsg] = useState<Msg | null>(null);
+  const [savingIdentity, setSavingIdentity] = useState(false);
+  const [wsForm, setWsForm] = useState<WSConfig | null>(null);
+  const [wsMsg, setWsMsg] = useState<Msg | null>(null);
+  const [savingWS, setSavingWS] = useState(false);
+  const selectedKeyRef = useRef<string | null>(null);
+
+  selectedKeyRef.current = selectedKey;
+
+  const refreshStatus = useCallback(async () => {
+    try {
+      const s = await api<StatusInfo>('/api/status');
+      setStatus(s);
+      setIdentityInput((prev) => prev || s.controller_id);
+    } catch (e) {
+      setFormError((e as Error).message);
+    }
+  }, []);
+
+  const refreshDevices = useCallback(async () => {
+    try {
+      const data = await api<{ devices: Device[] }>('/api/devices');
+      const list = data.devices || [];
+      setDevices(list);
+      const current = selectedKeyRef.current;
+      if (!current || !list.some((d) => deviceKey(d) === current)) {
+        const firstOnline =
+          list.find((d) => d.mtp_conn_status) ??
+          list.find((d) => d.long_conn_status) ??
+          list[0];
+        setSelectedKey(firstOnline ? deviceKey(firstOnline) : null);
+      }
+    } catch (e) {
+      setFormError((e as Error).message);
+    }
+  }, []);
+
+  const refreshHistory = useCallback(async () => {
+    try {
+      const data = await api<{ history: HistoryEntry[] }>('/api/history?limit=500');
+      setHistory(data.history || []);
+    } catch {
+      // ignore transient refresh errors
+    }
+  }, []);
+
+  const refreshTrace = useCallback(async () => {
+    try {
+      const data = await api<{ trace: TraceEntry[] }>('/api/trace?limit=2000');
+      setTrace(data.trace || []);
+    } catch {
+      // ignore transient refresh errors
+    }
+  }, []);
+
+  const refreshLogs = useCallback(async () => {
+    try {
+      const data = await api<{ path: string; lines: string[] }>('/api/logs?limit=300');
+      setLogs(data.lines || []);
+      setLogPath(data.path || '');
+    } catch {
+      // ignore transient refresh errors
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshStatus();
+    void refreshDevices();
+    void refreshHistory();
+    const timer = window.setInterval(() => {
+      void refreshDevices();
+      void refreshHistory();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [refreshDevices, refreshHistory, refreshStatus]);
+
+  useEffect(() => {
+    if (view !== 'trace') return;
+    void refreshTrace();
+    const timer = window.setInterval(() => void refreshTrace(), 1500);
+    return () => window.clearInterval(timer);
+  }, [view, refreshTrace]);
+
+  useEffect(() => {
+    if (view !== 'logs') return;
+    void refreshLogs();
+    const timer = window.setInterval(() => void refreshLogs(), 2000);
+    return () => window.clearInterval(timer);
+  }, [view, refreshLogs]);
+
+  useEffect(() => {
+    if (view !== 'settings') return;
+    setIdentityMsg(null);
+    setWsMsg(null);
+    void api<{ endpoint_id: string }>('/api/identity')
+      .then((r) => setIdentityInput(r.endpoint_id))
+      .catch((e) => setIdentityMsg({ kind: 'error', text: (e as Error).message }));
+    void api<AppConfig>('/api/config')
+      .then((c) => setWsForm(c.server.transports.ws))
+      .catch((e) => setWsMsg({ kind: 'error', text: (e as Error).message }));
+  }, [view]);
+
+  const selected = devices.find((d) => deviceKey(d) === selectedKey) ?? null;
+
+  const chooseOp = (next: Op) => {
+    setOp(next);
+    setArgsText(TEMPLATES[next]);
+    setFormError(null);
+  };
+
+  const send = async () => {
+    if (!selected) return;
+    let args: unknown;
+    try {
+      args = JSON.parse(argsText.trim() || '{}');
+    } catch (e) {
+      setFormError(`Invalid arguments JSON: ${(e as Error).message}`);
+      return;
+    }
+    setSending(true);
+    setFormError(null);
+    try {
+      const entry = await api<HistoryEntry>(`/api/devices/${encodeURIComponent(selected.endpoint_id)}/requests`, {
+        method: 'POST',
+        body: JSON.stringify({ mtp_type: selected.conn_type, op, args, timeout_ms: 10000 }),
+      });
+      setResult(entry);
+      setResultTab('response');
+      void refreshHistory();
+      void refreshDevices();
+      void refreshTrace();
+    } catch (e) {
+      setFormError((e as Error).message);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const saveIdentity = async () => {
+    setSavingIdentity(true);
+    setIdentityMsg(null);
+    try {
+      const r = await api<{ ok: boolean; endpoint_id: string; restart_required: boolean }>('/api/identity', {
+        method: 'PUT',
+        body: JSON.stringify({ endpoint_id: identityInput }),
+      });
+      setIdentityInput(r.endpoint_id);
+      setIdentityMsg({ kind: 'ok', text: 'Saved to identity.json. Restart uspdesk to apply.' });
+    } catch (e) {
+      setIdentityMsg({ kind: 'error', text: (e as Error).message });
+    } finally {
+      setSavingIdentity(false);
+    }
+  };
+
+  const updateWS = (patch: Partial<WSConfig>) => {
+    setWsForm((prev) => (prev ? { ...prev, ...patch } : prev));
+  };
+
+  const saveWS = async () => {
+    if (!wsForm) return;
+    setSavingWS(true);
+    setWsMsg(null);
+    try {
+      const r = await api<{ ok: boolean; restart_required: boolean; ws: WSConfig }>('/api/config/transports/ws', {
+        method: 'PUT',
+        body: JSON.stringify({
+          ...wsForm,
+          listen: wsForm.listen.trim(),
+          path: wsForm.path.trim(),
+          ping_interval_seconds: Number(wsForm.ping_interval_seconds),
+          pong_timeout_seconds: Number(wsForm.pong_timeout_seconds),
+        }),
+      });
+      setWsForm(r.ws);
+      setWsMsg({ kind: 'ok', text: 'Saved to config.yaml. Restart uspdesk to apply.' });
+    } catch (e) {
+      setWsMsg({ kind: 'error', text: (e as Error).message });
+    } finally {
+      setSavingWS(false);
+    }
+  };
+
+  const onlineCount = devices.filter((d) => d.mtp_conn_status).length;
+  const wsTransport = (status?.transports || []).find((t) => t.type === 'ws') ?? null;
+  const wsDisabled = !wsTransport || !wsTransport.enabled;
+  const responseBody =
+    result?.response_json && result.response_json.trim() !== ''
+      ? result.response_json
+      : result
+        ? result.error_msg || '(no response body)'
+        : '';
+
+  const navItems: { key: View; label: string; meta?: string }[] = [
+    { key: 'device', label: 'Device Debug', meta: `${onlineCount}/${devices.length}` },
+    { key: 'history', label: 'Requests', meta: history.length ? String(history.length) : undefined },
+    { key: 'trace', label: 'Records', meta: trace.length ? String(trace.length) : undefined },
+    { key: 'logs', label: 'Logs' },
+    { key: 'settings', label: 'Settings' },
+  ];
+
+  const filteredTrace = recordDir === 'all' ? trace : trace.filter((t) => t.direction === recordDir);
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <div className="brand">
+          <div className="logo">U</div>
+          <div>
+            <h1>uspdesk</h1>
+            <p>TR-369 USP Controller · Local Debug Console</p>
+          </div>
+        </div>
+        <div className="topbar-right">
+          <div className="controller-info">
+            <button
+              className={`controller-trigger ${infoOpen ? 'open' : ''}`}
+              onClick={() => setInfoOpen((v) => !v)}
+              aria-expanded={infoOpen}
+              aria-haspopup="true"
+            >
+              <span className="controller-trigger-label">Controller EID</span>
+              <code>{status?.controller_id ?? 'Loading...'}</code>
+              <span className="controller-caret">{infoOpen ? '▴' : '▾'}</span>
+            </button>
+            {infoOpen && (
+              <div className="controller-popover">
+                <div className="popover-head">
+                  <h3>Controller Info</h3>
+                  <span className={`pill ${wsDisabled ? 'warn' : 'ok'}`}>
+                    {wsDisabled ? 'WS disabled' : 'WS listening'}
+                  </span>
+                </div>
+                <div className="popover-section">
+                  <div className="popover-row">
+                    <span>WebSocket transport</span>
+                    {wsDisabled ? (
+                      <span className="popover-muted">Disabled (enable in Settings; restart required)</span>
+                    ) : (
+                      <code>
+                        {wsTransport?.listen}
+                        {wsTransport?.path}
+                      </code>
+                    )}
+                  </div>
+                  {(wsTransport?.endpoints || []).map((ep) => (
+                    <div className="popover-endpoint" key={ep.url}>
+                      <div className="popover-endpoint-head">
+                        <span className="endpoint-label">{SCOPE_LABELS[ep.scope] ?? ep.scope}</span>
+                        <code>{ep.url}</code>
+                      </div>
+                      <small>{SCOPE_HINTS[ep.scope] ?? ''}</small>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <div className="layout">
+        <aside className="sidebar">
+          <nav className="side-nav">
+            {navItems.map((item) => (
+              <button
+                key={item.key}
+                className={`side-nav-item ${view === item.key ? 'active' : ''}`}
+                onClick={() => setView(item.key)}
+              >
+                <span>{item.label}</span>
+                {item.meta && <span className="nav-meta">{item.meta}</span>}
+              </button>
+            ))}
+          </nav>
+
+          <div className="section-head">
+            <h2>Devices</h2>
+            <span className="count">
+              MTP {onlineCount}/{devices.length}
+            </span>
+          </div>
+          {devices.length === 0 ? (
+            <div className="empty-box">
+              <p>No devices connected yet.</p>
+              <p>
+                Waiting for the built-in Mock Agent to connect over WS, or configure the access URL on an Agent (click
+                Controller EID at the top right).
+              </p>
+            </div>
+          ) : (
+            <div className="device-list">
+              {devices.map((d) => (
+                <button
+                  key={deviceKey(d)}
+                  className={`device-card ${view === 'device' && deviceKey(d) === selectedKey ? 'selected' : ''} ${
+                    d.mtp_conn_status ? '' : 'offline'
+                  }`}
+                  onClick={() => {
+                    setSelectedKey(deviceKey(d));
+                    setView('device');
+                  }}
+                >
+                  <div className="device-title">
+                    <span className={`dot ${d.mtp_conn_status ? 'on' : d.long_conn_status ? 'half' : 'off'}`} />
+                    <span className="device-name">{deviceName(d)}</span>
+                  </div>
+                  <div className="device-status">
+                    <span className="status-item">
+                      <span className="status-label">LongConn</span>
+                      <span className={`pill ${d.long_conn_status ? 'ok' : 'err'}`}>
+                        {d.long_conn_status ? 'connected' : 'disconnected'}
+                      </span>
+                    </span>
+                    <span className="status-item">
+                      <span className="status-label">MTP</span>
+                      <span className={`pill ${d.mtp_conn_status ? 'ok' : 'err'}`}>
+                        {d.mtp_conn_status ? 'connected' : 'disconnected'}
+                      </span>
+                    </span>
+                  </div>
+                  {d.remote_addr && (
+                    <div className="device-meta">
+                      <span>{d.remote_addr}</span>
+                    </div>
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="sidebar-footer">uspdesk {status?.version ?? ''}</div>
+        </aside>
+
+        <main className="main">
+          {view === 'device' &&
+            (!selected ? (
+              <div className="card placeholder">
+                <h2>Waiting for a device</h2>
+                <p>Once a device connects, select an operation, fill in the arguments and send a USP request.</p>
+              </div>
+            ) : (
+              <div className="workspace">
+                <div className="device-header">
+                  <div>
+                    <h2>{deviceName(selected)}</h2>
+                    <span className="meta-item">Session: {selected.session_mode}</span>
+                  </div>
+                  <div className="device-header-meta">
+                    <span className="status-item">
+                      <span className="status-label">LongConn</span>
+                      <span className={`pill ${selected.long_conn_status ? 'ok' : 'err'}`}>
+                        {selected.long_conn_status ? 'connected' : 'disconnected'}
+                      </span>
+                    </span>
+                    <span className="status-item">
+                      <span className="status-label">MTP</span>
+                      <span className={`pill ${selected.mtp_conn_status ? 'ok' : 'err'}`}>
+                        {selected.mtp_conn_status ? 'connected' : 'disconnected'}
+                      </span>
+                    </span>
+                    <span className="meta-item">Remote: {selected.remote_addr || '-'}</span>
+                  </div>
+                </div>
+
+                <section className="card composer">
+                  <div className="op-tabs">
+                    {OPS.map((o) => (
+                      <button
+                        key={o.value}
+                        className={`op-tab ${op === o.value ? 'active' : ''}`}
+                        onClick={() => chooseOp(o.value)}
+                      >
+                        {o.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="args-head">
+                    <label htmlFor="args">Request arguments (JSON)</label>
+                    <button className="btn ghost small" onClick={() => setArgsText(TEMPLATES[op])}>
+                      Reset template
+                    </button>
+                  </div>
+                  <textarea
+                    id="args"
+                    className="code-input"
+                    value={argsText}
+                    onChange={(e) => setArgsText(e.target.value)}
+                    spellCheck={false}
+                    rows={14}
+                  />
+                  <div className="send-row">
+                    <span className="send-hint">
+                      Sent over <code>no_session_context</code> via <code>{selected.conn_type}</code> to{' '}
+                      <code>{selected.endpoint_id}</code>
+                    </span>
+                    <div className="send-actions">
+                      {formError && <span className="form-error">{formError}</span>}
+                      <button
+                        className="btn primary"
+                        disabled={sending || !selected.long_conn_status || !selected.mtp_conn_status}
+                        onClick={() => void send()}
+                      >
+                        {sending ? 'Waiting for response...' : `Send ${op}`}
+                      </button>
+                    </div>
+                  </div>
+                </section>
+
+                <section className="card result-card">
+                  <div className="card-head">
+                    <h3>Result</h3>
+                    {result && (
+                      <span className={`pill ${statusPillClass(result)}`}>
+                        {statusLabel(result)}
+                        {result.error_code ? ` · ${result.error_code}` : ''}
+                      </span>
+                    )}
+                  </div>
+                  {!result ? (
+                    <div className="empty-inline">Send a request to see the response here.</div>
+                  ) : (
+                    <>
+                      <div className="result-meta">
+                        <span>
+                          op <code>{result.op}</code>
+                        </span>
+                        <span>
+                          msg_id <code>{result.msg_id}</code>
+                        </span>
+                        <span>Duration {result.duration_ms} ms</span>
+                        <span>{fullTime(result.created_at)}</span>
+                      </div>
+                      {!result.ok && result.error_msg && (
+                        <div className="error-banner">
+                          <strong>{statusLabel(result)}</strong>
+                          <span>{result.error_msg}</span>
+                        </div>
+                      )}
+                      <div className="result-tabs">
+                        <button
+                          className={resultTab === 'response' ? 'active' : ''}
+                          onClick={() => setResultTab('response')}
+                        >
+                          Response
+                        </button>
+                        <button
+                          className={resultTab === 'request' ? 'active' : ''}
+                          onClick={() => setResultTab('request')}
+                        >
+                          Request
+                        </button>
+                      </div>
+                      {resultTab === 'response' && <pre className="json-view">{responseBody || '(empty)'}</pre>}
+                      {resultTab === 'request' && (
+                        <pre className="json-view">{result.request_json || '(empty)'}</pre>
+                      )}
+                    </>
+                  )}
+                </section>
+              </div>
+            ))}
+
+          {view === 'trace' && (
+            <section className="card page-card">
+              <div className="card-head">
+                <div>
+                  <h3>Records</h3>
+                  <span className="muted-note">
+                    All inbound and outbound USP Records (including invalid or ignored records), last 2000 in memory;
+                    click a row to expand the full content
+                  </span>
+                </div>
+                <div className="head-actions">
+                  <div className="segmented">
+                    {(
+                      [
+                        ['all', 'All'],
+                        ['in', 'In'],
+                        ['out', 'Out'],
+                      ] as const
+                    ).map(([dir, label]) => (
+                      <button
+                        key={dir}
+                        className={recordDir === dir ? 'active' : ''}
+                        onClick={() => setRecordDir(dir)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <button className="btn ghost small" onClick={() => void refreshTrace()}>
+                    Refresh
+                  </button>
+                </div>
+              </div>
+              {filteredTrace.length === 0 ? (
+                <div className="empty-inline">No records yet.</div>
+              ) : (
+                <div className="table-wrap">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>#</th>
+                        <th>Time</th>
+                        <th>Dir</th>
+                        <th>Device</th>
+                        <th>Record Type</th>
+                        <th className="num">Size</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredTrace.map((t) => {
+                        const open = expandedTraceId === t.id;
+                        return (
+                          <Fragment key={t.id}>
+                            <tr
+                              className={`trace-row ${open ? 'open' : ''}`}
+                              onClick={() => setExpandedTraceId(open ? null : t.id)}
+                            >
+                              <td className="mono-cell">
+                                <span className="hist-caret">{open ? '▾' : '▸'}</span>
+                                {t.id}
+                              </td>
+                              <td className="mono-cell">{fullTime(t.time)}</td>
+                              <td>
+                                <span className={`dir-pill ${t.direction}`}>
+                                  {t.direction === 'in' ? 'In' : t.direction === 'out' ? 'Out' : t.direction}
+                                </span>
+                              </td>
+                              <td className="mono-cell ellipsis" title={t.device_id || ''}>
+                                {t.device_id || '-'}
+                              </td>
+                              <td className="mono-cell">{t.record_type}</td>
+                              <td className="mono-cell num">{t.size} B</td>
+                            </tr>
+                            {open && (
+                              <tr className="trace-detail-row">
+                                <td colSpan={6}>
+                                  <pre className="json-view small">{t.content_json || '(no content)'}</pre>
+                                </td>
+                              </tr>
+                            )}
+                          </Fragment>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          )}
+
+          {view === 'logs' && (
+            <section className="card page-card">
+              <div className="card-head">
+                <div>
+                  <h3>Logs</h3>
+                  <span className="muted-note">
+                    {logPath ? (
+                      <>
+                        Reading <code>{logPath}</code>
+                      </>
+                    ) : (
+                      'Reading logs/uspdesk.log'
+                    )}
+                    , last 300 lines, auto-refresh about every 2 seconds
+                  </span>
+                </div>
+                <button className="btn ghost small" onClick={() => void refreshLogs()}>
+                  Refresh
+                </button>
+              </div>
+              {logs.length === 0 ? (
+                <div className="empty-inline">No logs yet.</div>
+              ) : (
+                <div className="log-view">
+                  {logs.map((line, i) => (
+                    <div key={i} className={`log-line ${logLineClass(line)}`}>
+                      {line || ' '}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
+          {view === 'history' && (
+            <section className="card page-card">
+              <div className="card-head">
+                <div>
+                  <h3>Request History</h3>
+                  <span className="muted-note">
+                    Requests sent from the page or Curl and their results, last 500 in memory; click an entry to expand
+                    the request and result
+                  </span>
+                </div>
+                <button className="btn ghost small" onClick={() => void refreshHistory()}>
+                  Refresh
+                </button>
+              </div>
+              {history.length === 0 ? (
+                <div className="empty-inline">No requests yet.</div>
+              ) : (
+                <div className="history-accordion">
+                  {history.map((h) => {
+                    const open = expandedHistoryId === h.id;
+                    return (
+                      <div key={h.id} className={`hist-item ${open ? 'open' : ''}`}>
+                        <button
+                          className="hist-head"
+                          onClick={() => setExpandedHistoryId(open ? null : h.id)}
+                        >
+                          <span className="hist-caret">{open ? '▾' : '▸'}</span>
+                          <span className="h-time">{fullTime(h.created_at)}</span>
+                          <span className={`pill ${statusPillClass(h)}`}>{statusLabel(h)}</span>
+                          <code className="h-op">{h.op}</code>
+                          <span className="hist-device">{h.device_id}</span>
+                          <span className="h-dur">{h.duration_ms} ms</span>
+                        </button>
+                        {open && (
+                          <div className="hist-body">
+                            <div className="result-meta">
+                              <span>
+                                msg_id <code>{h.msg_id}</code>
+                              </span>
+                              <span>
+                                Device <code>{h.device_id}</code>
+                              </span>
+                              <span>Duration {h.duration_ms} ms</span>
+                            </div>
+                            {!h.ok && h.error_msg && (
+                              <div className="error-banner">
+                                <strong>{statusLabel(h)}</strong>
+                                <span>{h.error_msg}</span>
+                              </div>
+                            )}
+                            <div className="hist-json-grid">
+                              <div>
+                                <h4>Request</h4>
+                                <pre className="json-view small">{h.request_json || '(empty)'}</pre>
+                              </div>
+                              <div>
+                                <h4>Result</h4>
+                                <pre className="json-view small">
+                                  {h.response_json && h.response_json.trim() !== ''
+                                    ? h.response_json
+                                    : h.error_msg || '(no response)'}
+                                </pre>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+
+          {view === 'settings' && (
+            <div className="workspace settings-page">
+              <div className="page-title">
+                <h2>Settings</h2>
+                <p>Changes are written to the data directory and take effect after restarting uspdesk.</p>
+              </div>
+
+              <section className="card settings-card">
+                <h3>Controller Endpoint ID</h3>
+                <p className="settings-desc">
+                  Saved to <code>identity.json</code> and applied after <strong>restarting uspdesk</strong>. Must follow
+                  TR-369 2.2 (for example <code>uuid::...</code> or <code>self::my-controller</code>).
+                </p>
+                <div className="inline-form">
+                  <input
+                    className="text-input mono"
+                    value={identityInput}
+                    onChange={(e) => setIdentityInput(e.target.value)}
+                    spellCheck={false}
+                  />
+                  <button
+                    className="btn primary"
+                    disabled={savingIdentity || !identityInput}
+                    onClick={() => void saveIdentity()}
+                  >
+                    {savingIdentity ? 'Saving...' : 'Save'}
+                  </button>
+                </div>
+                {identityMsg && <div className={`inline-msg ${identityMsg.kind}`}>{identityMsg.text}</div>}
+              </section>
+
+              <section className="card settings-card">
+                <h3>WebSocket Transport (ws)</h3>
+                <p className="settings-desc">
+                  Saved to <code>config.yaml</code> and applied after <strong>restarting uspdesk</strong>; Agent
+                  access URLs and ports change after restart.
+                </p>
+                {wsForm ? (
+                  <>
+                    <div className="ws-form-grid">
+                      <label className="field">
+                        <span>Enabled</span>
+                        <span className="checkbox-row">
+                          <input
+                            type="checkbox"
+                            checked={wsForm.enabled}
+                            onChange={(e) => updateWS({ enabled: e.target.checked })}
+                          />
+                          {wsForm.enabled ? 'Enabled' : 'Disabled'}
+                        </span>
+                      </label>
+                      <label className="field">
+                        <span>Listen address (host:port)</span>
+                        <input
+                          className="text-input mono"
+                          value={wsForm.listen}
+                          onChange={(e) => updateWS({ listen: e.target.value })}
+                          spellCheck={false}
+                          placeholder="0.0.0.0:8090"
+                        />
+                      </label>
+                      <label className="field">
+                        <span>WS path</span>
+                        <input
+                          className="text-input mono"
+                          value={wsForm.path}
+                          onChange={(e) => updateWS({ path: e.target.value })}
+                          spellCheck={false}
+                          placeholder="/usp"
+                        />
+                      </label>
+                      <label className="field">
+                        <span>Ping interval (s)</span>
+                        <input
+                          className="text-input mono"
+                          type="number"
+                          min={1}
+                          value={wsForm.ping_interval_seconds}
+                          onChange={(e) => updateWS({ ping_interval_seconds: Number(e.target.value) })}
+                        />
+                      </label>
+                      <label className="field">
+                        <span>Pong timeout (s)</span>
+                        <input
+                          className="text-input mono"
+                          type="number"
+                          min={1}
+                          value={wsForm.pong_timeout_seconds}
+                          onChange={(e) => updateWS({ pong_timeout_seconds: Number(e.target.value) })}
+                        />
+                      </label>
+                      <label className="field">
+                        <span>Single-session policy</span>
+                        <select
+                          className="text-input"
+                          value={wsForm.single_session_policy}
+                          onChange={(e) => updateWS({ single_session_policy: e.target.value })}
+                        >
+                          <option value="replace">replace - new connection replaces the old one</option>
+                          <option value="reject">reject - reject the new connection</option>
+                        </select>
+                      </label>
+                    </div>
+                    <div className="ws-actions">
+                      <button className="btn primary" disabled={savingWS} onClick={() => void saveWS()}>
+                        {savingWS ? 'Saving...' : 'Save WS config'}
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <div className="empty-inline">Loading config.yaml...</div>
+                )}
+                {wsMsg && <div className={`inline-msg ${wsMsg.kind}`}>{wsMsg.text}</div>}
+              </section>
+
+              <div className="path-hint">
+                Config file: <code>{status?.config_path}</code> · Data directory: <code>{status?.data_dir}</code>
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}
