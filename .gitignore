@@ -1,0 +1,8 @@
+# Build outputs
+/dist/
+/web/dist/
+/web/node_modules/
+/web/tsconfig.tsbuildinfo
+
+# Windows download metadata
+*:Zone.Identifier
