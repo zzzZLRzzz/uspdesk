@@ -23,6 +23,11 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      # web/embed.go embeds web/dist with //go:embed all:dist. The directory is
+      # not committed, so create a placeholder for lint type-checking.
+      - name: Create placeholder frontend dist
+        run: mkdir -p web/dist && touch web/dist/index.html
+
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@v10.0.0
         with:
