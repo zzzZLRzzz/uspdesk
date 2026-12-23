@@ -1,4 +1,4 @@
-# uspdesk [![Go Version](https://img.shields.io/badge/Go-1.23%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/) [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+# uspdesk [![Go Version](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/) [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 [English](README.md) | [简体中文](README-CN.md)
 
@@ -55,7 +55,7 @@ MQTT Agent 订阅 `usp/<endpointID>/endpoint`，并将 USP Record 发布到 `usp
 
 ### 环境准备
 
-- Go 1.23 或更高版本
+- Go 1.26 或更高版本
 - Node.js 与 npm（用于构建内嵌前端）
 - `make`（可选，也可以手动执行命令）
 

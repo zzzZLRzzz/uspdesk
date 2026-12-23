@@ -1,4 +1,4 @@
-# uspdesk [![Go Version](https://img.shields.io/badge/Go-1.23%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/) [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+# uspdesk [![Go Version](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/) [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 [English](README.md) | [简体中文](README-CN.md)
 
@@ -55,7 +55,7 @@ Supported flags:
 
 ### Prerequisites
 
-- Go 1.23 or newer
+- Go 1.26 or newer
 - Node.js and npm (for building the embedded frontend)
 - `make` (optional; commands can also be run manually)
 
