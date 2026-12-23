@@ -4,7 +4,7 @@
 
 ## 概览
 
-uspdesk 是一款使用 Go 编写的轻量级桌面 USP Controller（TR-369）调试工具，可启动本地 Web 控制台并自动在默认浏览器中打开，支持设备通过 WebSocket 连接进行控制。
+uspdesk 是一款使用 Go 编写的轻量级桌面 USP Controller（TR-369）调试工具，可启动本地 Web 控制台并自动在默认浏览器中打开，支持设备通过 WebSocket 或 MQTT 5（内置 Broker）连接进行控制。
 
 适用场景：
 
@@ -17,6 +17,7 @@ uspdesk 是一款使用 Go 编写的轻量级桌面 USP Controller（TR-369）�
 
 - 实现了 TR-369 USP 1.5 版本的 USP Controller。
 - 支持通过 WebSocket 连接 USP Agent 进行调试，默认接入地址为 `ws://<host>:8090/usp`，要求 `v1.usp` 子协议。
+- 内置 MQTT v5 Broker，默认监听 `mqtt://<host>:1883`，Agent 主题为 `usp/<endpointID>/endpoint`，Controller 主题为 `usp/controller`。
 - 提供内嵌 Web 控制台进行调试，支持 `Get`、`GetSupportedDM`、`GetInstances`、`GetSupportedProtocol`、`Set`、`Add`、`Delete`、`Operate` 操作。
 - 内置 Mock Agent，无需真实设备即可发起调试请求。
 
@@ -36,7 +37,10 @@ dist\uspdesk.exe
 
 ```text
 ws://<controller-host>:8090/usp
+mqtt://<controller-host>:1883
 ```
+
+MQTT Agent 订阅 `usp/<endpointID>/endpoint`，并将 USP Record 发布到 `usp/controller`。
 
 支持的启动参数：
 

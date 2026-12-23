@@ -16,6 +16,10 @@ func TestLoadOrCreateAndEdit(t *testing.T) {
 	if !cfg.MockAgent.Enabled || !ws.Enabled || ws.Listen != "0.0.0.0:8090" || ws.Path != "/usp" {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
+	mqtt := cfg.Server.Transports.MQTT
+	if !mqtt.Enabled || mqtt.Listen != "0.0.0.0:1883" || mqtt.KeepAliveSeconds != 30 {
+		t.Fatalf("unexpected mqtt defaults: %+v", mqtt)
+	}
 	if cfg.Log.Level != "info" || cfg.Log.MaxSizeMB != 20 || cfg.Log.MaxBackups != 5 || cfg.Log.MaxAgeDays != 30 || !cfg.Log.Compress {
 		t.Fatalf("unexpected log defaults: %+v", cfg.Log)
 	}
@@ -71,9 +75,10 @@ func TestInvalidConfigRejected(t *testing.T) {
 		{"bad ws listen", "server:\n  transports:\n    ws:\n      listen: not-an-address\n"},
 		{"port out of range", "server:\n  transports:\n    ws:\n      listen: 0.0.0.0:70000\n"},
 		{"wss reserved", "server:\n  transports:\n    wss:\n      enabled: true\n"},
-		{"mqtt reserved", "server:\n  transports:\n    mqtt:\n      enabled: true\n"},
+		{"bad mqtt listen", "server:\n  transports:\n    mqtt:\n      listen: not-an-address\n"},
+		{"non-positive mqtt keepalive", "server:\n  transports:\n    mqtt:\n      keepalive_seconds: 0\n"},
 		{"integrity reserved", "protocol:\n  integrity: true\n"},
-		{"mock requires ws", "server:\n  transports:\n    ws:\n      enabled: false\n"},
+		{"mock requires transport", "server:\n  transports:\n    ws:\n      enabled: false\n    mqtt:\n      enabled: false\n"},
 		{"zero log max size", "log:\n  max_size_mb: 0\n"},
 		{"negative log backups", "log:\n  max_backups: -1\n"},
 		{"negative log age", "log:\n  max_age_days: -1\n"},

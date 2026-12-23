@@ -117,8 +117,8 @@ function deviceKey(d: Device): string {
   return `${d.conn_type}:${d.endpoint_id}`;
 }
 
-function deviceName(d: Device): string {
-  return `${d.endpoint_id}-(${d.conn_type})`;
+function connLabel(connType: string): string {
+  return connType === 'ws' ? 'websocket' : connType;
 }
 
 interface HistoryEntry {
@@ -172,6 +172,7 @@ interface TransportStatus {
   listening: boolean;
   listen?: string;
   path?: string;
+  topic?: string;
   endpoints?: TransportEndpoint[];
 }
 
@@ -184,13 +185,19 @@ interface WSConfig {
   single_session_policy: string;
 }
 
+interface MQTTConfig {
+  enabled: boolean;
+  listen: string;
+  keepalive_seconds: number;
+}
+
 interface AppConfig {
   server: {
     ui: { listen: string };
     transports: {
       ws: WSConfig;
       wss: Record<string, unknown>;
-      mqtt: Record<string, unknown>;
+      mqtt: MQTTConfig;
     };
   };
   log: { level: string };
@@ -212,7 +219,7 @@ const SCOPE_LABELS: Record<string, string> = {
 const SCOPE_HINTS: Record<string, string> = {
   loopback: 'Same host only (used by the built-in Mock Agent)',
   lan: 'Reachable by devices on the same LAN',
-  address: 'WS transport is bound to this explicit address',
+  address: 'Transport is bound to this explicit address',
 };
 
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
@@ -298,6 +305,9 @@ export default function App() {
   const [wsForm, setWsForm] = useState<WSConfig | null>(null);
   const [wsMsg, setWsMsg] = useState<Msg | null>(null);
   const [savingWS, setSavingWS] = useState(false);
+  const [mqttForm, setMqttForm] = useState<MQTTConfig | null>(null);
+  const [mqttMsg, setMqttMsg] = useState<Msg | null>(null);
+  const [savingMQTT, setSavingMQTT] = useState(false);
   const selectedKeyRef = useRef<string | null>(null);
 
   selectedKeyRef.current = selectedKey;
@@ -387,11 +397,15 @@ export default function App() {
     if (view !== 'settings') return;
     setIdentityMsg(null);
     setWsMsg(null);
+    setMqttMsg(null);
     void api<{ endpoint_id: string }>('/api/identity')
       .then((r) => setIdentityInput(r.endpoint_id))
       .catch((e) => setIdentityMsg({ kind: 'error', text: (e as Error).message }));
     void api<AppConfig>('/api/config')
-      .then((c) => setWsForm(c.server.transports.ws))
+      .then((c) => {
+        setWsForm(c.server.transports.ws);
+        setMqttForm(c.server.transports.mqtt);
+      })
       .catch((e) => setWsMsg({ kind: 'error', text: (e as Error).message }));
   }, [view]);
 
@@ -476,9 +490,37 @@ export default function App() {
     }
   };
 
+  const updateMQTT = (patch: Partial<MQTTConfig>) => {
+    setMqttForm((prev) => (prev ? { ...prev, ...patch } : prev));
+  };
+
+  const saveMQTT = async () => {
+    if (!mqttForm) return;
+    setSavingMQTT(true);
+    setMqttMsg(null);
+    try {
+      const r = await api<{ ok: boolean; restart_required: boolean; mqtt: MQTTConfig }>('/api/config/transports/mqtt', {
+        method: 'PUT',
+        body: JSON.stringify({
+          ...mqttForm,
+          listen: mqttForm.listen.trim(),
+          keepalive_seconds: Number(mqttForm.keepalive_seconds),
+        }),
+      });
+      setMqttForm(r.mqtt);
+      setMqttMsg({ kind: 'ok', text: 'Saved to config.yaml. Restart uspdesk to apply.' });
+    } catch (e) {
+      setMqttMsg({ kind: 'error', text: (e as Error).message });
+    } finally {
+      setSavingMQTT(false);
+    }
+  };
+
   const onlineCount = devices.filter((d) => d.mtp_conn_status).length;
   const wsTransport = (status?.transports || []).find((t) => t.type === 'ws') ?? null;
+  const mqttTransport = (status?.transports || []).find((t) => t.type === 'mqtt') ?? null;
   const wsDisabled = !wsTransport || !wsTransport.enabled;
+  const mqttDisabled = !mqttTransport || !mqttTransport.enabled;
   const responseBody =
     result?.response_json && result.response_json.trim() !== ''
       ? result.response_json
@@ -522,9 +564,14 @@ export default function App() {
               <div className="controller-popover">
                 <div className="popover-head">
                   <h3>Controller Info</h3>
-                  <span className={`pill ${wsDisabled ? 'warn' : 'ok'}`}>
-                    {wsDisabled ? 'WS disabled' : 'WS listening'}
-                  </span>
+                  <div className="popover-pills">
+                    <span className={`pill ${wsDisabled ? 'warn' : 'ok'}`}>
+                      WS {wsDisabled ? 'disabled' : 'listening'}
+                    </span>
+                    <span className={`pill ${mqttDisabled ? 'warn' : 'ok'}`}>
+                      MQTT {mqttDisabled ? 'disabled' : 'listening'}
+                    </span>
+                  </div>
                 </div>
                 <div className="popover-section">
                   <div className="popover-row">
@@ -539,6 +586,31 @@ export default function App() {
                     )}
                   </div>
                   {(wsTransport?.endpoints || []).map((ep) => (
+                    <div className="popover-endpoint" key={ep.url}>
+                      <div className="popover-endpoint-head">
+                        <span className="endpoint-label">{SCOPE_LABELS[ep.scope] ?? ep.scope}</span>
+                        <code>{ep.url}</code>
+                      </div>
+                      <small>{SCOPE_HINTS[ep.scope] ?? ''}</small>
+                    </div>
+                  ))}
+                </div>
+                <div className="popover-section">
+                  <div className="popover-row">
+                    <span>MQTT v5 broker</span>
+                    {mqttDisabled ? (
+                      <span className="popover-muted">Disabled (enable in Settings; restart required)</span>
+                    ) : (
+                      <code>{mqttTransport?.listen}</code>
+                    )}
+                  </div>
+                  {!mqttDisabled && mqttTransport?.topic && (
+                    <div className="popover-row">
+                      <span>Controller topic</span>
+                      <code>{mqttTransport.topic}</code>
+                    </div>
+                  )}
+                  {(mqttTransport?.endpoints || []).map((ep) => (
                     <div className="popover-endpoint" key={ep.url}>
                       <div className="popover-endpoint-head">
                         <span className="endpoint-label">{SCOPE_LABELS[ep.scope] ?? ep.scope}</span>
@@ -579,8 +651,8 @@ export default function App() {
             <div className="empty-box">
               <p>No devices connected yet.</p>
               <p>
-                Waiting for the built-in Mock Agent to connect over WS, or configure the access URL on an Agent (click
-                Controller EID at the top right).
+                Waiting for the built-in Mock Agent to connect over WS or MQTT, or configure the Agent to reach the WS
+                URL or MQTT broker (click Controller EID at the top right).
               </p>
             </div>
           ) : (
@@ -598,19 +670,19 @@ export default function App() {
                 >
                   <div className="device-title">
                     <span className={`dot ${d.mtp_conn_status ? 'on' : d.long_conn_status ? 'half' : 'off'}`} />
-                    <span className="device-name">{deviceName(d)}</span>
+                    <span className="device-name">{d.endpoint_id}</span>
                   </div>
                   <div className="device-status">
                     <span className="status-item">
-                      <span className="status-label">LongConn</span>
+                      <span className="status-label">{connLabel(d.conn_type)}</span>
                       <span className={`pill ${d.long_conn_status ? 'ok' : 'err'}`}>
-                        {d.long_conn_status ? 'connected' : 'disconnected'}
+                        {d.long_conn_status ? 'Connected' : 'Disconnected'}
                       </span>
                     </span>
                     <span className="status-item">
-                      <span className="status-label">MTP</span>
+                      <span className="status-label">MTPConn</span>
                       <span className={`pill ${d.mtp_conn_status ? 'ok' : 'err'}`}>
-                        {d.mtp_conn_status ? 'connected' : 'disconnected'}
+                        {d.mtp_conn_status ? 'Connected' : 'Disconnected'}
                       </span>
                     </span>
                   </div>
@@ -638,20 +710,20 @@ export default function App() {
               <div className="workspace">
                 <div className="device-header">
                   <div>
-                    <h2>{deviceName(selected)}</h2>
+                    <h2>{selected.endpoint_id}</h2>
                     <span className="meta-item">Session: {selected.session_mode}</span>
                   </div>
                   <div className="device-header-meta">
                     <span className="status-item">
-                      <span className="status-label">LongConn</span>
+                      <span className="status-label">{connLabel(selected.conn_type)}</span>
                       <span className={`pill ${selected.long_conn_status ? 'ok' : 'err'}`}>
-                        {selected.long_conn_status ? 'connected' : 'disconnected'}
+                        {selected.long_conn_status ? 'Connected' : 'Disconnected'}
                       </span>
                     </span>
                     <span className="status-item">
-                      <span className="status-label">MTP</span>
+                      <span className="status-label">MTPConn</span>
                       <span className={`pill ${selected.mtp_conn_status ? 'ok' : 'err'}`}>
-                        {selected.mtp_conn_status ? 'connected' : 'disconnected'}
+                        {selected.mtp_conn_status ? 'Connected' : 'Disconnected'}
                       </span>
                     </span>
                     <span className="meta-item">Remote: {selected.remote_addr || '-'}</span>
@@ -1067,6 +1139,70 @@ export default function App() {
                   <div className="empty-inline">Loading config.yaml...</div>
                 )}
                 {wsMsg && <div className={`inline-msg ${wsMsg.kind}`}>{wsMsg.text}</div>}
+              </section>
+
+              <section className="card settings-card">
+                <h3>MQTT 5 Transport (mqtt)</h3>
+                <p className="settings-desc">
+                  Runs the embedded MQTT v5 broker and the controller MQTT client. Saved to <code>config.yaml</code>{' '}
+                  and applied after <strong>restarting uspdesk</strong>; Agent broker endpoints and topics change
+                  after restart.
+                </p>
+                {mqttForm ? (
+                  <>
+                    <div className="ws-form-grid">
+                      <label className="field">
+                        <span>Enabled</span>
+                        <span className="checkbox-row">
+                          <input
+                            type="checkbox"
+                            checked={mqttForm.enabled}
+                            onChange={(e) => updateMQTT({ enabled: e.target.checked })}
+                          />
+                          {mqttForm.enabled ? 'Enabled' : 'Disabled'}
+                        </span>
+                      </label>
+                      <label className="field">
+                        <span>Broker listen address (host:port)</span>
+                        <input
+                          className="text-input mono"
+                          value={mqttForm.listen}
+                          onChange={(e) => updateMQTT({ listen: e.target.value })}
+                          spellCheck={false}
+                          placeholder="0.0.0.0:1883"
+                        />
+                      </label>
+                      <label className="field">
+                        <span>Controller topic</span>
+                        <input
+                          className="text-input mono"
+                          value={mqttTransport?.topic ?? ''}
+                          readOnly
+                          spellCheck={false}
+                          placeholder="usp/<controller-id>/controller"
+                        />
+                      </label>
+                      <label className="field">
+                        <span>Keepalive (s)</span>
+                        <input
+                          className="text-input mono"
+                          type="number"
+                          min={1}
+                          value={mqttForm.keepalive_seconds}
+                          onChange={(e) => updateMQTT({ keepalive_seconds: Number(e.target.value) })}
+                        />
+                      </label>
+                    </div>
+                    <div className="ws-actions">
+                      <button className="btn primary" disabled={savingMQTT} onClick={() => void saveMQTT()}>
+                        {savingMQTT ? 'Saving...' : 'Save MQTT config'}
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <div className="empty-inline">Loading config.yaml...</div>
+                )}
+                {mqttMsg && <div className={`inline-msg ${mqttMsg.kind}`}>{mqttMsg.text}</div>}
               </section>
 
               <div className="path-hint">

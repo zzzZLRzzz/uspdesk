@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -29,10 +30,16 @@ type Server struct {
 	pingInterval time.Duration
 	pongWait     time.Duration
 	nextID       atomic.Uint64
+
+	mu    sync.Mutex
+	conns map[string]*Conn
 }
 
-// New creates a WebSocket transport server. It implements http.Handler and
-// reports decoded USP Records to a transport.Handler.
+var _ transport.Transport = (*Server)(nil)
+
+// New creates a WebSocket transport server. It implements http.Handler,
+// reports events to a transport.Handler and sends records on behalf of the
+// controller.
 func New(cfg Config, handler transport.Handler, log *slog.Logger) *Server {
 	if log == nil {
 		log = slog.Default()
@@ -52,7 +59,42 @@ func New(cfg Config, handler transport.Handler, log *slog.Logger) *Server {
 		log:          log,
 		pingInterval: cfg.PingInterval,
 		pongWait:     cfg.PongTimeout,
+		conns:        make(map[string]*Conn),
 	}
+}
+
+// Send enqueues a binary record for the WebSocket connection with the given
+// connection ID.
+func (s *Server) Send(connID string, payload []byte) error {
+	s.mu.Lock()
+	c := s.conns[connID]
+	s.mu.Unlock()
+	if c == nil {
+		return ErrClosed
+	}
+	return c.sendBinary(payload)
+}
+
+// Evict closes the WebSocket connection with the given connection ID.
+func (s *Server) Evict(connID string, reason transport.CloseReason, detail string) {
+	s.mu.Lock()
+	c := s.conns[connID]
+	s.mu.Unlock()
+	if c != nil {
+		c.close(reason, detail)
+	}
+}
+
+func (s *Server) addConn(c *Conn) {
+	s.mu.Lock()
+	s.conns[c.id] = c
+	s.mu.Unlock()
+}
+
+func (s *Server) removeConn(connID string) {
+	s.mu.Lock()
+	delete(s.conns, connID)
+	s.mu.Unlock()
 }
 
 // ServeHTTP implements the WebSocket endpoint handshake and upgrades compliant clients.
@@ -92,9 +134,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		send:       make(chan []byte, sendQueueSize),
 		done:       make(chan struct{}),
 	}
+	s.addConn(c)
 	s.log.Debug("websocket opened", "conn", c.id, "remote", c.remoteAddr)
 	if s.handler != nil {
-		s.handler.OnOpen(c)
+		s.handler.OnOpen(c.info())
 	}
 	go c.writePump()
 	go c.pingPump()

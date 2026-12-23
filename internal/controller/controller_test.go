@@ -48,6 +48,7 @@ func newHarnessWithPolicy(t *testing.T, policy string) (*harness, context.Contex
 		Logger: log,
 	})
 	wsSrv := ws.New(ws.Config{Path: "/usp", PingInterval: 5 * time.Second, PongTimeout: 15 * time.Second}, ctrl, log)
+	ctrl.SetTransport(transport.ConnTypeWS, wsSrv)
 	ts := httptest.NewServer(wsSrv)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)

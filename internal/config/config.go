@@ -36,12 +36,11 @@ type WSSTransportConfig struct {
 	RequireClientCert   bool   `yaml:"require_client_cert" json:"require_client_cert"`
 }
 
-// MQTTTransportConfig is reserved for a future MQTT transport.
+// MQTTTransportConfig holds settings for the built-in MQTT 5 broker transport.
 type MQTTTransportConfig struct {
-	Enabled     bool   `yaml:"enabled" json:"enabled"`
-	BrokerURL   string `yaml:"broker_url" json:"broker_url"`
-	ClientID    string `yaml:"client_id" json:"client_id"`
-	TopicPrefix string `yaml:"topic_prefix" json:"topic_prefix"`
+	Enabled          bool   `yaml:"enabled" json:"enabled"`
+	Listen           string `yaml:"listen" json:"listen"`
+	KeepAliveSeconds int    `yaml:"keepalive_seconds" json:"keepalive_seconds"`
 }
 
 // TransportsConfig groups all transports; each transport owns its settings.
@@ -105,8 +104,9 @@ func Default() Config {
 		SingleSessionPolicy: "replace",
 	}
 	c.Server.Transports.MQTT = MQTTTransportConfig{
-		Enabled:     false,
-		TopicPrefix: "usp",
+		Enabled:          true,
+		Listen:           "0.0.0.0:1883",
+		KeepAliveSeconds: 30,
 	}
 	c.Log = LogConfig{
 		Level:      "info",
@@ -201,6 +201,16 @@ func validateWebSocketTransport(field, listen, path string, pingSec, pongSec int
 	return nil
 }
 
+func validateMQTTTransport(field, listen string, keepAliveSec int) error {
+	if err := validateListen(field+".listen", listen); err != nil {
+		return err
+	}
+	if keepAliveSec <= 0 {
+		return fmt.Errorf("%s.keepalive_seconds must be greater than 0", field)
+	}
+	return nil
+}
+
 func (c Config) Validate() error {
 	if err := validateListen("server.ui.listen", c.Server.UI.Listen); err != nil {
 		return err
@@ -217,8 +227,9 @@ func (c Config) Validate() error {
 	if wss.Enabled {
 		return errors.New("server.transports.wss.enabled is reserved and not implemented yet")
 	}
-	if c.Server.Transports.MQTT.Enabled {
-		return errors.New("server.transports.mqtt.enabled is reserved and not implemented yet")
+	mqttCfg := c.Server.Transports.MQTT
+	if err := validateMQTTTransport("server.transports.mqtt", mqttCfg.Listen, mqttCfg.KeepAliveSeconds); err != nil {
+		return err
 	}
 	if c.Protocol.Integrity {
 		return errors.New("protocol.integrity is reserved and not implemented yet")
@@ -239,8 +250,8 @@ func (c Config) Validate() error {
 		return errors.New("log.max_age_days must not be negative")
 	}
 	if c.MockAgent.Enabled {
-		if !ws.Enabled {
-			return errors.New("mock_agent.enabled requires server.transports.ws.enabled")
+		if !ws.Enabled && !mqttCfg.Enabled {
+			return errors.New("mock_agent.enabled requires server.transports.ws.enabled or server.transports.mqtt.enabled")
 		}
 		if strings.TrimSpace(c.MockAgent.EndpointID) == "" {
 			return errors.New("mock_agent.endpoint_id must not be empty")

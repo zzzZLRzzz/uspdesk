@@ -20,29 +20,29 @@ import (
 )
 
 type recordEvent struct {
-	conn transport.Conn
+	conn transport.ConnInfo
 	rec  *pb.Record
 	raw  []byte
 }
 
 type testHandler struct {
-	opened  chan transport.Conn
+	opened  chan transport.ConnInfo
 	records chan recordEvent
-	closed  chan transport.Conn
+	closed  chan transport.ConnInfo
 }
 
-func (h *testHandler) OnOpen(c transport.Conn) {
+func (h *testHandler) OnOpen(c transport.ConnInfo) {
 	select {
 	case h.opened <- c:
 	default:
 	}
 }
 
-func (h *testHandler) OnRecord(c transport.Conn, rec *pb.Record, raw []byte) {
+func (h *testHandler) OnRecord(c transport.ConnInfo, rec *pb.Record, raw []byte) {
 	h.records <- recordEvent{conn: c, rec: rec, raw: raw}
 }
 
-func (h *testHandler) OnClose(c transport.Conn, _ error) {
+func (h *testHandler) OnClose(c transport.ConnInfo, _ error) {
 	select {
 	case h.closed <- c:
 	default:
@@ -52,9 +52,9 @@ func (h *testHandler) OnClose(c transport.Conn, _ error) {
 func newTestServerWithConfig(t *testing.T, cfg Config) (*httptest.Server, *testHandler) {
 	t.Helper()
 	h := &testHandler{
-		opened:  make(chan transport.Conn, 8),
+		opened:  make(chan transport.ConnInfo, 8),
 		records: make(chan recordEvent, 16),
-		closed:  make(chan transport.Conn, 8),
+		closed:  make(chan transport.ConnInfo, 8),
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	srv := New(cfg, h, log)

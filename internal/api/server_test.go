@@ -236,6 +236,87 @@ func TestConfigEditingWS(t *testing.T) {
 	}
 }
 
+func TestConfigEditingMQTT(t *testing.T) {
+	dir := t.TempDir()
+	if err := endpointid.Save(dir, "self::test-controller"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.LoadOrCreate(dir); err != nil {
+		t.Fatal(err)
+	}
+	ts := newTestAPI(t, dir, "self::test-controller")
+	client := ts.Client()
+
+	do := func(method, path, body string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequest(method, ts.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+
+	code, body := do(http.MethodGet, "/api/config", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET config code=%d body=%s", code, body)
+	}
+	var cfg config.Config
+	if err := json.Unmarshal([]byte(body), &cfg); err != nil {
+		t.Fatalf("decode config: %v", err)
+	}
+	if cfg.Server.Transports.MQTT.Listen != "0.0.0.0:1883" || cfg.Server.Transports.MQTT.KeepAliveSeconds != 30 {
+		t.Fatalf("unexpected mqtt transport config: %+v", cfg.Server.Transports.MQTT)
+	}
+
+	// Invalid settings are rejected and leave config.yaml untouched.
+	for _, bad := range []string{
+		`{"enabled":true,"listen":"not-an-address","keepalive_seconds":30}`,
+		`{"enabled":true,"listen":"0.0.0.0:18830","keepalive_seconds":0}`,
+	} {
+		code, body = do(http.MethodPut, "/api/config/transports/mqtt", bad)
+		if code != http.StatusBadRequest {
+			t.Fatalf("invalid mqtt config accepted: code=%d body=%s req=%s", code, body, bad)
+		}
+	}
+	if saved, _ := config.LoadOrCreate(dir); saved.Server.Transports.MQTT.Listen != "0.0.0.0:1883" {
+		t.Fatalf("config.yaml changed after rejected update: %+v", saved.Server.Transports.MQTT)
+	}
+
+	// Unknown JSON fields are rejected.
+	unknown := `{"enabled":true,"listen":"0.0.0.0:18830","keepalive_seconds":30,"bogus":1}`
+	if code, body = do(http.MethodPut, "/api/config/transports/mqtt", unknown); code != http.StatusBadRequest {
+		t.Fatalf("unknown field should be 400: code=%d body=%s", code, body)
+	}
+
+	// Valid update is persisted and flagged restart_required.
+	good := `{"enabled":true,"listen":"0.0.0.0:18830","keepalive_seconds":45}`
+	code, body = do(http.MethodPut, "/api/config/transports/mqtt", good)
+	if code != http.StatusOK || !strings.Contains(body, `"restart_required":true`) || !strings.Contains(body, "0.0.0.0:18830") {
+		t.Fatalf("valid mqtt update failed: code=%d body=%s", code, body)
+	}
+	saved, err := config.LoadOrCreate(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mqtt := saved.Server.Transports.MQTT
+	if mqtt.Listen != "0.0.0.0:18830" || mqtt.KeepAliveSeconds != 45 {
+		t.Fatalf("mqtt transport not persisted: %+v", mqtt)
+	}
+	_, body = do(http.MethodGet, "/api/config", "")
+	if !strings.Contains(body, "0.0.0.0:18830") {
+		t.Fatalf("GET config does not reflect saved values: %s", body)
+	}
+}
+
 func TestLogsTail(t *testing.T) {
 	dir := t.TempDir()
 	if err := endpointid.Save(dir, "self::test-controller"); err != nil {

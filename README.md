@@ -4,7 +4,7 @@
 
 ## Overview
 
-uspdesk is a lightweight desktop USP Controller (TR-369) debugging tool written in Go. It starts a local Web console and opens it automatically in the default browser, and controls devices connected over WebSocket.
+uspdesk is a lightweight desktop USP Controller (TR-369) debugging tool written in Go. It starts a local Web console and opens it automatically in the default browser, and controls devices connected over WebSocket or MQTT 5 (built-in broker).
 
 Use cases:
 
@@ -17,6 +17,7 @@ Use cases:
 
 - Implements a TR-369 USP 1.5 Controller.
 - Connects to USP Agents over WebSocket at `ws://<host>:8090/usp` with the `v1.usp` subprotocol.
+- Runs an embedded MQTT v5 broker at `mqtt://<host>:1883` for USP Agents, using `usp/<endpointID>/endpoint` as the Agent topic and `usp/controller` as the Controller topic.
 - Provides an embedded Web console for device debugging, supporting `Get`, `GetSupportedDM`, `GetInstances`, `GetSupportedProtocol`, `Set`, `Add`, `Delete` and `Operate`.
 - Includes a built-in Mock Agent for trying requests without real hardware.
 
@@ -36,7 +37,10 @@ On startup uspdesk starts the local web UI, opens it in the browser, and launche
 
 ```text
 ws://<controller-host>:8090/usp
+mqtt://<controller-host>:1883
 ```
+
+MQTT agents subscribe to `usp/<endpointID>/endpoint` and publish USP Records to `usp/controller`.
 
 Supported flags:
 

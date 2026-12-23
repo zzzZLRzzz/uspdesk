@@ -22,6 +22,19 @@ func NewWebSocketConnect(toID, fromID string) *pb.Record {
 	}
 }
 
+func NewMQTTConnect(toID, fromID, subscribedTopic string) *pb.Record {
+	return &pb.Record{
+		Version:         Version,
+		ToId:            toID,
+		FromId:          fromID,
+		PayloadSecurity: pb.Record_PLAINTEXT,
+		RecordType: &pb.Record_MqttConnect{MqttConnect: &pb.MQTTConnectRecord{
+			Version:         pb.MQTTConnectRecord_V5,
+			SubscribedTopic: subscribedTopic,
+		}},
+	}
+}
+
 func NewNoSession(toID, fromID string, payload []byte) *pb.Record {
 	return &pb.Record{
 		Version:         Version,

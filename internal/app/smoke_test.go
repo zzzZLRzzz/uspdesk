@@ -17,6 +17,20 @@ import (
 	"time"
 )
 
+// smokeTransportStatus mirrors the /api/status transport entries.
+type smokeTransportStatus struct {
+	Type      string `json:"type"`
+	Enabled   bool   `json:"enabled"`
+	Listening bool   `json:"listening"`
+	Listen    string `json:"listen"`
+	Path      string `json:"path"`
+	Topic     string `json:"topic"`
+	Endpoints []struct {
+		Scope string `json:"scope"`
+		URL   string `json:"url"`
+	} `json:"endpoints"`
+}
+
 // TestSmoke runs the built uspdesk binary end to end: startup, embedded page,
 // mock agent connection, request/history/trace APIs, logs, identity and config
 // validation. Run it through `make smoke`.
@@ -94,19 +108,9 @@ func TestSmoke(t *testing.T) {
 
 	// /api/status reports transports and endpoints.
 	var status struct {
-		Version      string `json:"version"`
-		ControllerID string `json:"controller_id"`
-		Transports   []struct {
-			Type      string `json:"type"`
-			Enabled   bool   `json:"enabled"`
-			Listening bool   `json:"listening"`
-			Listen    string `json:"listen"`
-			Path      string `json:"path"`
-			Endpoints []struct {
-				Scope string `json:"scope"`
-				URL   string `json:"url"`
-			} `json:"endpoints"`
-		} `json:"transports"`
+		Version      string                 `json:"version"`
+		ControllerID string                 `json:"controller_id"`
+		Transports   []smokeTransportStatus `json:"transports"`
 	}
 	code, body := get("/api/status")
 	if code != http.StatusOK {
@@ -115,29 +119,48 @@ func TestSmoke(t *testing.T) {
 	if err := json.Unmarshal(body, &status); err != nil {
 		t.Fatalf("decode status: %v body=%s", err, body)
 	}
-	if status.ControllerID == "" || len(status.Transports) != 1 {
+	if status.ControllerID == "" || len(status.Transports) != 2 {
 		t.Fatalf("unexpected status: %+v", status)
 	}
-	ws := status.Transports[0]
-	if ws.Type != "ws" || !ws.Enabled || !ws.Listening || ws.Path != "/usp" {
+	var ws, mqtt *smokeTransportStatus
+	for i := range status.Transports {
+		switch status.Transports[i].Type {
+		case "ws":
+			ws = &status.Transports[i]
+		case "mqtt":
+			mqtt = &status.Transports[i]
+		}
+	}
+	if ws == nil || !ws.Enabled || !ws.Listening || ws.Path != "/usp" {
 		t.Fatalf("unexpected ws transport status: %+v", ws)
 	}
 	if len(ws.Endpoints) == 0 || ws.Endpoints[0].Scope != "loopback" || !strings.HasPrefix(ws.Endpoints[0].URL, "ws://127.0.0.1:") {
 		t.Fatalf("unexpected ws endpoints: %+v", ws.Endpoints)
 	}
+	if mqtt == nil || !mqtt.Enabled || !mqtt.Listening || mqtt.Topic != "usp/controller" {
+		t.Fatalf("unexpected mqtt transport status: %+v", mqtt)
+	}
+	if len(mqtt.Endpoints) == 0 || mqtt.Endpoints[0].Scope != "loopback" || !strings.HasPrefix(mqtt.Endpoints[0].URL, "mqtt://127.0.0.1:") {
+		t.Fatalf("unexpected mqtt endpoints: %+v", mqtt.Endpoints)
+	}
 
-	// Wait for the built-in mock agent to connect.
+	// Wait for the built-in mock agent to connect over both WS and MQTT.
 	online := false
 	deadline = time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
 		code, body = get("/api/devices")
-		if code == http.StatusOK && bytes.Contains(body, []byte(`"mtp_conn_status":true`)) && bytes.Contains(body, []byte(`"long_conn_status":true`)) {
+		if code == http.StatusOK &&
+			bytes.Contains(body, []byte(`"conn_type":"ws"`)) &&
+			bytes.Contains(body, []byte(`"conn_type":"mqtt"`)) &&
+			bytes.Count(body, []byte(`"mtp_conn_status":true`)) == 2 &&
+			bytes.Count(body, []byte(`"long_conn_status":true`)) == 2 {
 			online = true
 			break
 		}
 		time.Sleep(150 * time.Millisecond)
 	}
-	if !online || bytes.Contains(body, []byte(`"is_mock"`)) || bytes.Contains(body, []byte(`"last_seen"`)) || !bytes.Contains(body, []byte("self::mock-cpe-001")) || !bytes.Contains(body, []byte(`"conn_type":"ws"`)) {
+	if !online || bytes.Contains(body, []byte(`"is_mock"`)) || bytes.Contains(body, []byte(`"last_seen"`)) ||
+		!bytes.Contains(body, []byte("self::mock-cpe-001")) || !bytes.Contains(body, []byte("self::mock-cpe-002")) {
 		t.Fatalf("mock agent did not connect: %s", body)
 	}
 
@@ -154,6 +177,7 @@ func TestSmoke(t *testing.T) {
 	}
 
 	const devicePath = "/api/devices/self%3A%3Amock-cpe-001/requests"
+	const mqttDevicePath = "/api/devices/self%3A%3Amock-cpe-002/requests"
 
 	// Get request/response over no_session_context; no raw hex is stored.
 	code, body = postJSON(devicePath, `{"mtp_type":"ws","op":"get","args":{"param_paths":["Device.DeviceInfo.","Device.WiFi.Radio.*.Channel"]}}`)
@@ -185,14 +209,31 @@ func TestSmoke(t *testing.T) {
 		t.Fatalf("get_supported_dm failed: code=%d body=%s", code, body)
 	}
 
+	// Get request over MQTT no_session_context.
+	code, body = postJSON(mqttDevicePath, `{"mtp_type":"mqtt","op":"get","args":{"param_paths":["Device.DeviceInfo."]}}`)
+	if code != http.StatusOK {
+		t.Fatalf("mqtt get request failed: code=%d body=%s", code, body)
+	}
+	var mqttEntry map[string]any
+	if err := json.Unmarshal(body, &mqttEntry); err != nil {
+		t.Fatalf("decode mqtt get entry: %v", err)
+	}
+	mqttResp, _ := mqttEntry["response_json"].(string)
+	if mqttEntry["ok"] != true || mqttEntry["status"] != "ok" || !strings.Contains(mqttResp, "MockCorp") {
+		t.Fatalf("mqtt get not ok: %s", body)
+	}
+
 	// History and trace APIs.
 	code, body = get("/api/history?limit=10")
 	if code != http.StatusOK || !bytes.Contains(body, []byte(`"op":"get"`)) || !bytes.Contains(body, []byte(`"op":"get_supported_dm"`)) {
 		t.Fatalf("history missing entries: code=%d body=%s", code, body)
 	}
-	code, body = get("/api/trace?limit=50")
+	code, body = get("/api/trace?limit=100")
 	if code != http.StatusOK || !bytes.Contains(body, []byte(`"direction":"in"`)) || !bytes.Contains(body, []byte(`"direction":"out"`)) {
 		t.Fatalf("trace missing entries: code=%d body=%s", code, body)
+	}
+	if !bytes.Contains(body, []byte(`"record_type":"websocket_connect"`)) || !bytes.Contains(body, []byte(`"record_type":"mqtt_connect"`)) {
+		t.Fatalf("trace missing connect records: %s", body)
 	}
 	if bytes.Contains(body, []byte("raw_hex")) {
 		t.Fatalf("trace must not include raw_hex: %s", body)
@@ -229,11 +270,19 @@ func TestSmoke(t *testing.T) {
 	if code != http.StatusOK || !bytes.Contains(body, []byte(`"restart_required":true`)) {
 		t.Fatalf("valid ws config rejected: code=%d body=%s", code, body)
 	}
+	code, body = putJSON("/api/config/transports/mqtt", `{"enabled":true,"listen":"not-an-address","keepalive_seconds":30}`)
+	if code != http.StatusBadRequest {
+		t.Fatalf("invalid mqtt config accepted: code=%d body=%s", code, body)
+	}
+	code, body = putJSON("/api/config/transports/mqtt", `{"enabled":true,"listen":"0.0.0.0:18830","keepalive_seconds":45}`)
+	if code != http.StatusOK || !bytes.Contains(body, []byte(`"restart_required":true`)) {
+		t.Fatalf("valid mqtt config rejected: code=%d body=%s", code, body)
+	}
 	configData, err := os.ReadFile(filepath.Join(dataDir, "config.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"0.0.0.0:18090", "/usp2"} {
+	for _, want := range []string{"0.0.0.0:18090", "/usp2", "0.0.0.0:18830"} {
 		if !bytes.Contains(configData, []byte(want)) {
 			t.Fatalf("config.yaml missing %q:\n%s", want, configData)
 		}

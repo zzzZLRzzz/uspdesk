@@ -35,6 +35,7 @@ type TransportStatus struct {
 	Listening bool                `json:"listening"`
 	Listen    string              `json:"listen,omitempty"`
 	Path      string              `json:"path,omitempty"`
+	Topic     string              `json:"topic,omitempty"`
 	Endpoints []TransportEndpoint `json:"endpoints,omitempty"`
 }
 
@@ -84,6 +85,7 @@ func New(opts Options) (*Server, error) {
 	s.mux.HandleFunc("PUT /api/identity", s.handlePutIdentity)
 	s.mux.HandleFunc("GET /api/config", s.handleGetConfig)
 	s.mux.HandleFunc("PUT /api/config/transports/ws", s.handlePutWSTransport)
+	s.mux.HandleFunc("PUT /api/config/transports/mqtt", s.handlePutMQTTTransport)
 	return s, nil
 }
 
@@ -351,5 +353,36 @@ func (s *Server) handlePutWSTransport(w http.ResponseWriter, r *http.Request) {
 		"ok":               true,
 		"restart_required": true,
 		"ws":               cfg.Server.Transports.WS,
+	})
+}
+
+// handlePutMQTTTransport validates and saves the MQTT transport settings.
+// Changes take effect after uspdesk restarts.
+func (s *Server) handlePutMQTTTransport(w http.ResponseWriter, r *http.Request) {
+	var body config.MQTTTransportConfig
+	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + err.Error()})
+		return
+	}
+	cfg, err := config.LoadOrCreate(s.opts.DataDir)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	cfg.Server.Transports.MQTT = body
+	if err := cfg.Validate(); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if err := cfg.Save(s.opts.DataDir); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":               true,
+		"restart_required": true,
+		"mqtt":             cfg.Server.Transports.MQTT,
 	})
 }

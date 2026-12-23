@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +23,8 @@ import (
 	"uspdesk/internal/endpointid"
 	"uspdesk/internal/logging"
 	"uspdesk/internal/mockagent"
+	"uspdesk/internal/transport"
+	mqtttransport "uspdesk/internal/transport/mqtt"
 	"uspdesk/internal/transport/ws"
 	"uspdesk/web"
 
@@ -52,10 +55,11 @@ func Run(parent context.Context, opts RunOptions) error {
 	}
 
 	wsCfg := cfg.Server.Transports.WS
+	mqttCfg := cfg.Server.Transports.MQTT
 	mockEffective := cfg.MockAgent.Enabled && !opts.NoMock
 	if mockEffective {
-		if !wsCfg.Enabled {
-			return errors.New("mock_agent.enabled requires server.transports.ws.enabled")
+		if !wsCfg.Enabled && !mqttCfg.Enabled {
+			return errors.New("mock_agent.enabled requires server.transports.ws.enabled or server.transports.mqtt.enabled")
 		}
 		if err := endpointid.Validate(cfg.MockAgent.EndpointID); err != nil {
 			return fmt.Errorf("invalid mock_agent.endpoint_id: %w", err)
@@ -79,7 +83,7 @@ func Run(parent context.Context, opts RunOptions) error {
 	})
 
 	// Enabled transports. Each transport owns its own settings and lifecycle.
-	transports := make([]api.TransportStatus, 0, 1)
+	transports := make([]api.TransportStatus, 0, 2)
 	var wsLn net.Listener
 	var wsHTTP *http.Server
 	var wsLoopbackURL string
@@ -93,6 +97,7 @@ func Run(parent context.Context, opts RunOptions) error {
 			PingInterval: time.Duration(wsCfg.PingIntervalSeconds) * time.Second,
 			PongTimeout:  time.Duration(wsCfg.PongTimeoutSeconds) * time.Second,
 		}, ctrl, logger)
+		ctrl.SetTransport(transport.ConnTypeWS, wsHandler)
 		wsHTTP = &http.Server{Handler: wsHandler, ReadHeaderTimeout: 10 * time.Second}
 		endpoints, loopback := buildWSEndpoints(wsLn.Addr(), wsCfg.Path)
 		wsLoopbackURL = loopback
@@ -107,12 +112,39 @@ func Run(parent context.Context, opts RunOptions) error {
 	} else {
 		transports = append(transports, api.TransportStatus{Type: "ws", Enabled: false})
 	}
+	var mqttSrv *mqtttransport.Server
+	if mqttCfg.Enabled {
+		mqttSrv, err = mqtttransport.New(mqtttransport.Config{
+			Listen:    mqttCfg.Listen,
+			KeepAlive: time.Duration(mqttCfg.KeepAliveSeconds) * time.Second,
+		}, ctrl, logger)
+		if err != nil {
+			if wsLn != nil {
+				_ = wsLn.Close()
+			}
+			return err
+		}
+		ctrl.SetTransport(transport.ConnTypeMQTT, mqttSrv)
+		transports = append(transports, api.TransportStatus{
+			Type:      "mqtt",
+			Enabled:   true,
+			Listening: true,
+			Listen:    mqttSrv.Addr(),
+			Topic:     mqttSrv.ControllerTopic(),
+			Endpoints: buildMQTTEndpoints(mqttSrv.Addr()),
+		})
+	} else {
+		transports = append(transports, api.TransportStatus{Type: "mqtt", Enabled: false})
+	}
 
 	// Local UI/API listener.
 	uiLn, err := net.Listen("tcp", cfg.Server.UI.Listen)
 	if err != nil {
 		if wsLn != nil {
 			_ = wsLn.Close()
+		}
+		if mqttSrv != nil {
+			_ = mqttSrv.Close()
 		}
 		return fmt.Errorf("listen on ui address %s: %w", cfg.Server.UI.Listen, err)
 	}
@@ -132,6 +164,9 @@ func Run(parent context.Context, opts RunOptions) error {
 		_ = uiLn.Close()
 		if wsLn != nil {
 			_ = wsLn.Close()
+		}
+		if mqttSrv != nil {
+			_ = mqttSrv.Close()
 		}
 		return err
 	}
@@ -175,6 +210,13 @@ func Run(parent context.Context, opts RunOptions) error {
 			fmt.Printf("  %s transport: disabled\n", strings.ToUpper(t.Type))
 			continue
 		}
+		if t.Type == "mqtt" {
+			fmt.Printf("  MQTT transport broker listening on %s (controller topic %s)\n", t.Listen, t.Topic)
+			for _, ep := range t.Endpoints {
+				fmt.Printf("    broker endpoint (%s): %s\n", ep.Scope, ep.URL)
+			}
+			continue
+		}
 		fmt.Printf("  %s transport listening on %s (path %s)\n", strings.ToUpper(t.Type), t.Listen, t.Path)
 		for _, ep := range t.Endpoints {
 			fmt.Printf("    agent endpoint (%s): %s\n", ep.Scope, ep.URL)
@@ -191,13 +233,29 @@ func Run(parent context.Context, opts RunOptions) error {
 	}
 
 	if mockEffective {
-		mock := mockagent.New(mockagent.Options{
-			URL:          wsLoopbackURL,
-			ControllerID: endpointID,
-			EndpointID:   cfg.MockAgent.EndpointID,
-			Logger:       logger,
-		})
-		mock.Start(ctx)
+		wsMockID := cfg.MockAgent.EndpointID
+		mqttMockID := nextMockEndpointID(wsMockID)
+		if wsLoopbackURL != "" {
+			mock := mockagent.New(mockagent.Options{
+				URL:          wsLoopbackURL,
+				ControllerID: endpointID,
+				EndpointID:   wsMockID,
+				Logger:       logger,
+			})
+			mock.Start(ctx)
+		}
+		if mqttSrv != nil {
+			mock := mockagent.NewMQTT(mockagent.MQTTConfig{
+				BrokerURL:       mqttSrv.BrokerURL(),
+				ClientID:        mqttMockID,
+				ControllerTopic: mqttSrv.ControllerTopic(),
+				AgentTopic:      mqtttransport.AgentTopic(mqttMockID),
+				ControllerID:    endpointID,
+				EndpointID:      mqttMockID,
+				Logger:          logger,
+			})
+			mock.Start(ctx)
+		}
 	}
 
 	var runErr error
@@ -218,6 +276,9 @@ func Run(parent context.Context, opts RunOptions) error {
 	_ = uiLn.Close()
 	if wsLn != nil {
 		_ = wsLn.Close()
+	}
+	if mqttSrv != nil {
+		_ = mqttSrv.Close()
 	}
 	return runErr
 }
@@ -249,6 +310,64 @@ func buildWSEndpoints(addr net.Addr, path string) ([]api.TransportEndpoint, stri
 		}
 		u := urlFor(host)
 		return []api.TransportEndpoint{{Scope: "address", URL: u}}, u
+	}
+}
+
+// nextMockEndpointID increments the trailing number of an Endpoint ID's
+// instance ID so the built-in MQTT mock agent gets a distinct device ID
+// (for example self::mock-cpe-001 -> self::mock-cpe-002).
+func nextMockEndpointID(base string) string {
+	i := strings.LastIndex(base, ":")
+	if i < 0 {
+		return base + "-2"
+	}
+	prefix, instance := base[:i+1], base[i+1:]
+	j := len(instance)
+	for j > 0 && instance[j-1] >= '0' && instance[j-1] <= '9' {
+		j--
+	}
+	if j == len(instance) {
+		instance += "-2"
+		if len(instance) > 50 {
+			instance = instance[:50]
+		}
+		return prefix + instance
+	}
+	digits := instance[j:]
+	n, err := strconv.Atoi(digits)
+	if err != nil {
+		return prefix + instance + "-2"
+	}
+	next := fmt.Sprintf("%0*d", len(digits), n+1)
+	instance = instance[:j] + next
+	if len(instance) > 50 {
+		instance = instance[:50]
+	}
+	return prefix + instance
+}
+
+// buildMQTTEndpoints derives broker URLs from the bound MQTT listener address.
+func buildMQTTEndpoints(addr string) []api.TransportEndpoint {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil
+	}
+	urlFor := func(h string) string {
+		return "mqtt://" + net.JoinHostPort(h, port)
+	}
+	switch host {
+	case "", "0.0.0.0", "::":
+		endpoints := []api.TransportEndpoint{{Scope: "loopback", URL: urlFor("127.0.0.1")}}
+		if ip := localIP(); ip != "" && ip != "127.0.0.1" {
+			endpoints = append(endpoints, api.TransportEndpoint{Scope: "lan", URL: urlFor(ip)})
+		}
+		return endpoints
+	default:
+		parsed := net.ParseIP(host)
+		if strings.EqualFold(host, "localhost") || (parsed != nil && parsed.IsLoopback()) {
+			return []api.TransportEndpoint{{Scope: "loopback", URL: urlFor(host)}}
+		}
+		return []api.TransportEndpoint{{Scope: "address", URL: urlFor(host)}}
 	}
 }
 

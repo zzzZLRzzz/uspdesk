@@ -24,7 +24,7 @@ var (
 	ErrSendQueueFull = errors.New("ws send queue full")
 )
 
-// Conn is a single Agent WebSocket connection. It implements transport.Conn.
+// Conn is a single Agent WebSocket connection tracked by Server.
 type Conn struct {
 	id         string
 	remoteAddr string
@@ -37,13 +37,11 @@ type Conn struct {
 	finishOnce    sync.Once
 }
 
-var _ transport.Conn = (*Conn)(nil)
+func (c *Conn) info() transport.ConnInfo {
+	return transport.ConnInfo{ID: c.id, Type: transport.ConnTypeWS, RemoteAddr: c.remoteAddr}
+}
 
-func (c *Conn) ID() string               { return c.id }
-func (c *Conn) Type() transport.ConnType { return transport.ConnTypeWS }
-func (c *Conn) RemoteAddr() string       { return c.remoteAddr }
-
-func (c *Conn) SendBinary(data []byte) error {
+func (c *Conn) sendBinary(data []byte) error {
 	select {
 	case <-c.done:
 		return ErrClosed
@@ -59,10 +57,10 @@ func (c *Conn) SendBinary(data []byte) error {
 	}
 }
 
-// Close requests a graceful WebSocket close handshake for the given generic
+// close requests a graceful WebSocket close handshake for the given generic
 // close reason. It never blocks: the handshake can wait up to five seconds
 // for an unresponsive peer, so it runs in the background.
-func (c *Conn) Close(reason transport.CloseReason, detail string) {
+func (c *Conn) close(reason transport.CloseReason, detail string) {
 	var code websocket.StatusCode
 	switch reason {
 	case transport.CloseNormal:
@@ -100,8 +98,9 @@ func (c *Conn) finish(err error) {
 		_ = c.ws.CloseNow()
 	})
 	c.finishOnce.Do(func() {
+		c.srv.removeConn(c.id)
 		if c.srv.handler != nil {
-			c.srv.handler.OnClose(c, err)
+			c.srv.handler.OnClose(c.info(), err)
 		}
 	})
 }
@@ -181,7 +180,7 @@ func (c *Conn) readPump() {
 			return
 		}
 		if c.srv.handler != nil {
-			c.srv.handler.OnRecord(c, rec, data)
+			c.srv.handler.OnRecord(c.info(), rec, data)
 		}
 	}
 }
