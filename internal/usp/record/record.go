@@ -4,17 +4,60 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
+	"strings"
 
 	"uspdesk/internal/usp/pb"
 )
 
-const Version = "1.5"
+const (
+	DefaultVersion = "1.5"
+	// SupportedVersions is the comma-separated list advertised in
+	// GetSupportedProtocol responses. Every version uses the same additive
+	// protobuf schema, so the controller can encode messages for all of them.
+	SupportedVersions = "1.0,1.1,1.2,1.3,1.4,1.5"
+)
 
 var versionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+$`)
 
+// OutboundVersion returns the Record.version to use for a device that declared
+// declaredVersion. Versions newer than ours are capped to DefaultVersion. Empty
+// or malformed declarations fall back to DefaultVersion with ok=false so
+// callers can log the anomaly.
+func OutboundVersion(declaredVersion string) (string, bool) {
+	v := strings.TrimSpace(declaredVersion)
+	if !versionPattern.MatchString(v) {
+		return DefaultVersion, false
+	}
+	parts := strings.SplitN(v, ".", 2)
+	major, errMajor := strconv.Atoi(parts[0])
+	minor, errMinor := strconv.Atoi(parts[1])
+	if errMajor != nil || errMinor != nil || major != 1 || minor < 0 {
+		return DefaultVersion, false
+	}
+	const maxMinor = 5
+	if minor > maxMinor {
+		return DefaultVersion, false
+	}
+	return fmt.Sprintf("1.%d", minor), true
+}
+
+// VersionAtLeast reports whether version supports features introduced in
+// wantMajor.wantMinor. Unknown versions are treated as DefaultVersion.
+func VersionAtLeast(version string, wantMajor, wantMinor int) bool {
+	v, _ := OutboundVersion(version)
+	parts := strings.SplitN(v, ".", 2)
+	major, _ := strconv.Atoi(parts[0])
+	minor, _ := strconv.Atoi(parts[1])
+	if major != wantMajor {
+		return major > wantMajor
+	}
+	return minor >= wantMinor
+}
+
 func NewWebSocketConnect(toID, fromID string) *pb.Record {
 	return &pb.Record{
-		Version:         Version,
+		Version:         DefaultVersion,
 		ToId:            toID,
 		FromId:          fromID,
 		PayloadSecurity: pb.Record_PLAINTEXT,
@@ -24,7 +67,7 @@ func NewWebSocketConnect(toID, fromID string) *pb.Record {
 
 func NewMQTTConnect(toID, fromID, subscribedTopic string) *pb.Record {
 	return &pb.Record{
-		Version:         Version,
+		Version:         DefaultVersion,
 		ToId:            toID,
 		FromId:          fromID,
 		PayloadSecurity: pb.Record_PLAINTEXT,
@@ -37,7 +80,7 @@ func NewMQTTConnect(toID, fromID, subscribedTopic string) *pb.Record {
 
 func NewNoSession(toID, fromID string, payload []byte) *pb.Record {
 	return &pb.Record{
-		Version:         Version,
+		Version:         DefaultVersion,
 		ToId:            toID,
 		FromId:          fromID,
 		PayloadSecurity: pb.Record_PLAINTEXT,
@@ -47,7 +90,7 @@ func NewNoSession(toID, fromID string, payload []byte) *pb.Record {
 
 func NewDisconnect(toID, fromID, reason string, reasonCode uint32) *pb.Record {
 	return &pb.Record{
-		Version:         Version,
+		Version:         DefaultVersion,
 		ToId:            toID,
 		FromId:          fromID,
 		PayloadSecurity: pb.Record_PLAINTEXT,

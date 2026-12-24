@@ -31,6 +31,32 @@ func TestValidateEnvelope(t *testing.T) {
 	}
 }
 
+func TestOutboundVersion(t *testing.T) {
+	cases := []struct {
+		declared string
+		want     string
+		ok       bool
+	}{
+		{"1.0", "1.0", true},
+		{"1.2", "1.2", true},
+		{"1.5", "1.5", true},
+		{" 1.4 ", "1.4", true},
+		{"1.6", DefaultVersion, false},
+		{"2.0", DefaultVersion, false},
+		{"", DefaultVersion, false},
+		{"v1.5", DefaultVersion, false},
+	}
+	for _, tc := range cases {
+		got, ok := OutboundVersion(tc.declared)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("OutboundVersion(%q) = (%q, %v), want (%q, %v)", tc.declared, got, ok, tc.want, tc.ok)
+		}
+	}
+	if VersionAtLeast("1.0", 1, 2) || !VersionAtLeast("1.2", 1, 2) || !VersionAtLeast("", 1, 2) {
+		t.Fatal("VersionAtLeast mismatch")
+	}
+}
+
 func TestNoSessionRecord(t *testing.T) {
 	r := NewNoSession("self::agent", "uuid::ctl", []byte{1, 2, 3})
 	if err := ValidateEnvelope(r); err != nil {

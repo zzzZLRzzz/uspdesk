@@ -110,7 +110,10 @@ func decodeArgs(raw json.RawMessage, out any) error {
 }
 
 // BuildRequest builds a usp.Msg Request for the given operation and JSON args.
-func BuildRequest(opStr string, args json.RawMessage, msgID string) (*pb.Msg, Op, error) {
+// uspVersion is the declared USP version of the target device; fields introduced
+// after that version are rejected instead of relying on the Agent ignoring them.
+func BuildRequest(opStr string, args json.RawMessage, msgID, uspVersion string) (*pb.Msg, Op, error) {
+	version, _ := record.OutboundVersion(uspVersion)
 	op, err := ParseOp(opStr)
 	if err != nil {
 		return nil, "", err
@@ -130,6 +133,9 @@ func BuildRequest(opStr string, args json.RawMessage, msgID string) (*pb.Msg, Op
 				return nil, "", fmt.Errorf("invalid param_paths %q: %w", p, err)
 			}
 		}
+		if a.MaxDepth != 0 && !record.VersionAtLeast(version, 1, 2) {
+			return nil, "", fmt.Errorf("max_depth requires USP 1.2 or newer (device uses %s)", version)
+		}
 		req.ReqType = &pb.Request_Get{Get: &pb.Get{ParamPaths: a.ParamPaths, MaxDepth: a.MaxDepth}}
 	case OpGetSupportedDM:
 		var a GetSupportedDMArgs
@@ -143,6 +149,9 @@ func BuildRequest(opStr string, args json.RawMessage, msgID string) (*pb.Msg, Op
 			if err := path.ValidateObjectPath(p); err != nil {
 				return nil, "", fmt.Errorf("invalid obj_paths %q: %w", p, err)
 			}
+		}
+		if a.ReturnUniqueKeySets && !record.VersionAtLeast(version, 1, 2) {
+			return nil, "", fmt.Errorf("return_unique_key_sets requires USP 1.2 or newer (device uses %s)", version)
 		}
 		req.ReqType = &pb.Request_GetSupportedDm{GetSupportedDm: &pb.GetSupportedDM{
 			ObjPaths:            a.ObjPaths,
@@ -167,7 +176,7 @@ func BuildRequest(opStr string, args json.RawMessage, msgID string) (*pb.Msg, Op
 		}
 		req.ReqType = &pb.Request_GetInstances{GetInstances: &pb.GetInstances{ObjPaths: a.ObjPaths, FirstLevelOnly: a.FirstLevelOnly}}
 	case OpGetSupportedProtocol:
-		req.ReqType = &pb.Request_GetSupportedProtocol{GetSupportedProtocol: &pb.GetSupportedProtocol{ControllerSupportedProtocolVersions: record.Version}}
+		req.ReqType = &pb.Request_GetSupportedProtocol{GetSupportedProtocol: &pb.GetSupportedProtocol{ControllerSupportedProtocolVersions: record.SupportedVersions}}
 	case OpSet:
 		var a SetArgs
 		if err := decodeArgs(args, &a); err != nil {

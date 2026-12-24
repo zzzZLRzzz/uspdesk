@@ -126,19 +126,28 @@ type Controller struct {
 	transports map[transport.ConnType]transport.Transport
 
 	mu sync.Mutex
-	// wsConnIndex / mqttConnIndex map an open transport connection to the
-	// Endpoint ID bound to it (empty before a valid Connect record). They are
-	// the reverse lookup used when a transport reports a close by connection ID.
-	wsConnIndex   map[string]string
-	mqttConnIndex map[string]string
-	// wsMTPMap / mqttMTPMap hold per-transport MTP session state keyed by
-	// EndpointID, so an endpoint can have independent state on each transport.
-	// Presence with a non-empty ConnID identifies the current connection and
-	// drives single-session replace/reject decisions.
-	wsMTPMap   map[string]*endpointState
+	// wsConnIndexMap maps an open WS connection to the Endpoint ID bound to
+	// it (empty before a valid Connect record). It is the reverse lookup used
+	// when the transport reports a close by connection ID.
+	// key: WS connection ID, value: endpointID
+	wsConnIndexMap map[string]string
+	// mqttConnIndexMap maps an open MQTT client to the Endpoint ID bound to
+	// it (empty before a valid Connect record). It is the reverse lookup used
+	// when the transport reports a close by client ID.
+	// key: MQTT client ID, value: endpointID
+	mqttConnIndexMap map[string]string
+	// wsMTPMap holds per-transport MTP session state for the WebSocket
+	// transport. Presence with a non-empty ConnID identifies the current
+	// connection and drives single-session replace/reject decisions.
+	// key: endpointID, value: *endpointState
+	wsMTPMap map[string]*endpointState
+	// mqttMTPMap holds per-transport MTP session state for the MQTT
+	// transport. Presence with a non-empty ConnID identifies the current
+	// connection and drives single-session replace/reject decisions.
+	// key: endpointID, value: *endpointState
 	mqttMTPMap map[string]*endpointState
-	// pending holds every in-flight request keyed by msg_id. Each concurrent
-	// SendRequest inserts its own pendingCall and waits on its own channel.
+	// pending holds every in-flight request.
+	// key: msg_id, value: *pendingCall
 	pending map[string]*pendingCall
 
 	history  *ring[*HistoryEntry]
@@ -157,17 +166,17 @@ func New(endpointID string, opts Options) *Controller {
 		policy = "replace"
 	}
 	return &Controller{
-		endpointID:    endpointID,
-		policy:        policy,
-		log:           log,
-		transports:    make(map[transport.ConnType]transport.Transport),
-		wsConnIndex:   make(map[string]string),
-		mqttConnIndex: make(map[string]string),
-		wsMTPMap:      make(map[string]*endpointState),
-		mqttMTPMap:    make(map[string]*endpointState),
-		pending:       make(map[string]*pendingCall),
-		history:       newRing[*HistoryEntry](HistoryCapacity),
-		trace:         newRing[*TraceEntry](TraceCapacity),
+		endpointID:       endpointID,
+		policy:           policy,
+		log:              log,
+		transports:       make(map[transport.ConnType]transport.Transport),
+		wsConnIndexMap:   make(map[string]string),
+		mqttConnIndexMap: make(map[string]string),
+		wsMTPMap:         make(map[string]*endpointState),
+		mqttMTPMap:       make(map[string]*endpointState),
+		pending:          make(map[string]*pendingCall),
+		history:          newRing[*HistoryEntry](HistoryCapacity),
+		trace:            newRing[*TraceEntry](TraceCapacity),
 	}
 }
 
@@ -202,12 +211,12 @@ func (c *Controller) mtpMap(ct transport.ConnType) map[string]*endpointState {
 	}
 }
 
-func (c *Controller) connIndex(ct transport.ConnType) map[string]string {
+func (c *Controller) getConnIndexMap(ct transport.ConnType) map[string]string {
 	switch ct {
 	case transport.ConnTypeWS:
-		return c.wsConnIndex
+		return c.wsConnIndexMap
 	case transport.ConnTypeMQTT:
-		return c.mqttConnIndex
+		return c.mqttConnIndexMap
 	default:
 		return nil
 	}
@@ -232,9 +241,9 @@ func (c *Controller) evict(ct transport.ConnType, target string, reason transpor
 
 func (c *Controller) OnOpen(conn transport.ConnInfo) {
 	c.mu.Lock()
-	if idx := c.connIndex(conn.Type); idx != nil {
-		if _, exists := idx[conn.ID]; !exists {
-			idx[conn.ID] = ""
+	if connIndexMap := c.getConnIndexMap(conn.Type); connIndexMap != nil {
+		if _, exists := connIndexMap[conn.ID]; !exists {
+			connIndexMap[conn.ID] = ""
 		}
 	}
 	c.mu.Unlock()
@@ -243,9 +252,9 @@ func (c *Controller) OnOpen(conn transport.ConnInfo) {
 func (c *Controller) OnClose(conn transport.ConnInfo, err error) {
 	var deviceID string
 	c.mu.Lock()
-	if idx := c.connIndex(conn.Type); idx != nil {
-		deviceID = idx[conn.ID]
-		delete(idx, conn.ID)
+	if connIndexMap := c.getConnIndexMap(conn.Type); connIndexMap != nil {
+		deviceID = connIndexMap[conn.ID]
+		delete(connIndexMap, conn.ID)
 	}
 	if deviceID != "" {
 		if states := c.mtpMap(conn.Type); states != nil {
@@ -268,8 +277,8 @@ func (c *Controller) OnRecord(conn transport.ConnInfo, rec *pb.Record, raw []byt
 	// Trace every inbound record, including malformed or ignored ones, so the
 	// record log is complete for protocol debugging.
 	c.mu.Lock()
-	idx := c.connIndex(conn.Type)
-	deviceID, known := idx[conn.ID]
+	connIndexMap := c.getConnIndexMap(conn.Type)
+	deviceID, known := connIndexMap[conn.ID]
 	if !known {
 		c.mu.Unlock()
 		return
@@ -289,7 +298,7 @@ func (c *Controller) OnRecord(conn transport.ConnInfo, rec *pb.Record, raw []byt
 	if fromID == c.endpointID {
 		c.log.Warn("rejecting peer using controller endpoint id as from_id", "from_id", fromID)
 		c.mu.Lock()
-		delete(idx, conn.ID)
+		delete(connIndexMap, conn.ID)
 		c.evict(conn.Type, conn.ID, transport.ClosePolicyViolation, "from_id equals controller endpoint id")
 		c.mu.Unlock()
 		return
@@ -304,9 +313,16 @@ func (c *Controller) OnRecord(conn transport.ConnInfo, rec *pb.Record, raw []byt
 	}
 
 	c.mu.Lock()
-	if _, known = idx[conn.ID]; !known {
+	if _, known = connIndexMap[conn.ID]; !known {
 		c.mu.Unlock()
 		return
+	}
+	if bound := connIndexMap[conn.ID]; bound != "" && bound == fromID && rec.Version != "" {
+		if states := c.mtpMap(conn.Type); states != nil {
+			if st := states[bound]; st != nil && st.ConnID == conn.ID {
+				st.USPVersion = rec.Version
+			}
+		}
 	}
 	switch rt := rec.RecordType.(type) {
 	case *pb.Record_WebsocketConnect:
@@ -336,14 +352,14 @@ func (c *Controller) OnRecord(conn transport.ConnInfo, rec *pb.Record, raw []byt
 
 func (c *Controller) handleWSConnectLocked(conn transport.ConnInfo, rec *pb.Record) {
 	fromID := rec.FromId
-	idx := c.wsConnIndex
-	bound, known := idx[conn.ID]
+	connIndexMap := c.wsConnIndexMap
+	bound, known := connIndexMap[conn.ID]
 	if !known {
 		return
 	}
 	if bound != "" && bound != fromID {
 		c.log.Warn("endpoint id changed on an existing connection; closing", "old", bound, "new", fromID)
-		delete(idx, conn.ID)
+		delete(connIndexMap, conn.ID)
 		c.evict(transport.ConnTypeWS, conn.ID, transport.ClosePolicyViolation, "endpoint id changed on connection")
 		return
 	}
@@ -351,12 +367,12 @@ func (c *Controller) handleWSConnectLocked(conn transport.ConnInfo, rec *pb.Reco
 	if st != nil && st.ConnID != "" && st.ConnID != conn.ID {
 		if c.policy == "reject" {
 			c.log.Warn("rejecting new connection: endpoint already connected", "device", fromID, "existing_conn", st.ConnID, "new_conn", conn.ID)
-			delete(idx, conn.ID)
+			delete(connIndexMap, conn.ID)
 			c.evict(transport.ConnTypeWS, conn.ID, transport.ClosePolicyViolation, "endpoint already connected")
 			return
 		}
 		oldConnID := st.ConnID
-		delete(idx, oldConnID)
+		delete(connIndexMap, oldConnID)
 		c.log.Info("replacing existing connection for endpoint", "device", fromID, "old_conn", oldConnID, "new_conn", conn.ID)
 		c.evict(transport.ConnTypeWS, oldConnID, transport.CloseNormal, "replaced by new connection")
 		c.failPendingLocked(transport.ConnTypeWS, fromID, pendingResult{err: errors.New("device reconnected"), status: "disconnected"})
@@ -365,7 +381,7 @@ func (c *Controller) handleWSConnectLocked(conn transport.ConnInfo, rec *pb.Reco
 		st = &endpointState{EndpointID: fromID}
 		c.wsMTPMap[fromID] = st
 	}
-	idx[conn.ID] = fromID
+	connIndexMap[conn.ID] = fromID
 	st.ConnID = conn.ID
 	st.MTPConnStatus = true
 	st.USPVersion = rec.Version
@@ -382,14 +398,14 @@ func (c *Controller) handleMQTTConnectLocked(conn transport.ConnInfo, rec *pb.Re
 		c.log.Warn("ignoring mqtt_connect with invalid subscribed_topic", "device", fromID, "topic", replyTopic)
 		return
 	}
-	idx := c.mqttConnIndex
-	bound, known := idx[conn.ID]
+	connIndexMap := c.mqttConnIndexMap
+	bound, known := connIndexMap[conn.ID]
 	if !known {
 		return
 	}
 	if bound != "" && bound != fromID {
 		c.log.Warn("endpoint id changed on an existing MQTT client; evicting", "old", bound, "new", fromID, "client_id", conn.ID)
-		delete(idx, conn.ID)
+		delete(connIndexMap, conn.ID)
 		c.evict(transport.ConnTypeMQTT, conn.ID, transport.ClosePolicyViolation, "endpoint id changed on connection")
 		return
 	}
@@ -397,12 +413,12 @@ func (c *Controller) handleMQTTConnectLocked(conn transport.ConnInfo, rec *pb.Re
 	if st != nil && st.ConnID != "" && st.ConnID != conn.ID {
 		if c.policy == "reject" {
 			c.log.Warn("rejecting new MQTT connection: endpoint already connected", "device", fromID, "existing_client", st.ConnID, "new_client", conn.ID)
-			delete(idx, conn.ID)
+			delete(connIndexMap, conn.ID)
 			c.evict(transport.ConnTypeMQTT, conn.ID, transport.ClosePolicyViolation, "endpoint already connected")
 			return
 		}
 		oldClientID := st.ConnID
-		delete(idx, oldClientID)
+		delete(connIndexMap, oldClientID)
 		c.log.Info("replacing existing MQTT connection for endpoint", "device", fromID, "old_client", oldClientID, "new_client", conn.ID)
 		c.evict(transport.ConnTypeMQTT, oldClientID, transport.CloseNormal, "replaced by new connection")
 		c.failPendingLocked(transport.ConnTypeMQTT, fromID, pendingResult{err: errors.New("device reconnected"), status: "disconnected"})
@@ -411,7 +427,7 @@ func (c *Controller) handleMQTTConnectLocked(conn transport.ConnInfo, rec *pb.Re
 		st = &endpointState{EndpointID: fromID}
 		c.mqttMTPMap[fromID] = st
 	}
-	idx[conn.ID] = fromID
+	connIndexMap[conn.ID] = fromID
 	st.ConnID = conn.ID
 	st.ReplyTopic = replyTopic
 	st.MTPConnStatus = true
@@ -423,8 +439,8 @@ func (c *Controller) handleMQTTConnectLocked(conn transport.ConnInfo, rec *pb.Re
 }
 
 func (c *Controller) handleDisconnectLocked(conn transport.ConnInfo, fromID, reason string, reasonCode uint32) {
-	idx := c.connIndex(conn.Type)
-	bound, known := idx[conn.ID]
+	connIndexMap := c.getConnIndexMap(conn.Type)
+	bound, known := connIndexMap[conn.ID]
 	states := c.mtpMap(conn.Type)
 	if !known || bound == "" || bound != fromID || states == nil {
 		c.log.Debug("ignoring disconnect record without established connect", "device", fromID, "conn_type", conn.Type)
@@ -451,8 +467,8 @@ func (c *Controller) failPendingLocked(ct transport.ConnType, deviceID string, r
 }
 
 func (c *Controller) currentEndpointLocked(conn transport.ConnInfo) (string, *endpointState, bool) {
-	idx := c.connIndex(conn.Type)
-	bound, known := idx[conn.ID]
+	connIndexMap := c.getConnIndexMap(conn.Type)
+	bound, known := connIndexMap[conn.ID]
 	if !known || bound == "" {
 		return "", nil, false
 	}
@@ -530,6 +546,7 @@ func (c *Controller) handleNotifyLocked(connType transport.ConnType, st *endpoin
 		payload, err := proto.Marshal(resp)
 		if err == nil {
 			rec := record.NewNoSession(st.EndpointID, c.endpointID, payload)
+			rec.Version = c.outboundVersionLocked(st)
 			if err := c.sendRecordLocked(connType, st, rec); err != nil {
 				c.log.Warn("failed to send NotifyResp", "device", st.EndpointID, "err", err)
 			}
@@ -539,6 +556,17 @@ func (c *Controller) handleNotifyLocked(connType transport.ConnType, st *endpoin
 }
 
 // ---------- outbound requests ----------
+
+// outboundVersionLocked returns the USP Record version to send to st. Versions
+// outside 1.0-1.5 fall back to record.DefaultVersion with a warning.
+func (c *Controller) outboundVersionLocked(st *endpointState) string {
+	v, ok := record.OutboundVersion(st.USPVersion)
+	if !ok {
+		c.log.Warn("device USP version is missing or unsupported; falling back to default record version",
+			"device", st.EndpointID, "declared_version", st.USPVersion, "fallback_version", v)
+	}
+	return v
+}
 
 // SendRequest sends one USP Request over no_session_context on the given
 // transport and waits for its Response/Error.
@@ -551,27 +579,8 @@ func (c *Controller) SendRequest(ctx context.Context, connType transport.ConnTyp
 		timeout = MaxTimeout
 	}
 	msgID := c.nextMsgID()
-	reqMsg, op, err := msg.BuildRequest(opStr, args, msgID)
-	if err != nil {
-		return nil, &RequestError{Status: 400, Message: err.Error()}
-	}
-	reqJSON := msg.PrettyJSON(reqMsg)
-	payload, err := proto.Marshal(reqMsg)
-	if err != nil {
-		return nil, &RequestError{Status: 500, Message: "failed to marshal request: " + err.Error()}
-	}
-	pc := &pendingCall{
-		reqID:       "req-" + msgID,
-		msgID:       msgID,
-		connType:    connType,
-		deviceID:    deviceID,
-		op:          string(op),
-		requestJSON: reqJSON,
-		createdAt:   time.Now(),
-		respCh:      make(chan pendingResult, 1),
-	}
-
 	start := time.Now()
+
 	c.mu.Lock()
 	mtpStateMap := c.mtpMap(connType)
 	if mtpStateMap == nil {
@@ -595,8 +604,31 @@ func (c *Controller) SendRequest(ctx context.Context, connType transport.ConnTyp
 		c.mu.Unlock()
 		return nil, &RequestError{Status: 409, Message: "device has no MQTT reply topic"}
 	}
+	version := c.outboundVersionLocked(endpointState)
+	reqMsg, op, err := msg.BuildRequest(opStr, args, msgID, version)
+	if err != nil {
+		c.mu.Unlock()
+		return nil, &RequestError{Status: 400, Message: err.Error()}
+	}
+	reqJSON := msg.PrettyJSON(reqMsg)
+	payload, err := proto.Marshal(reqMsg)
+	if err != nil {
+		c.mu.Unlock()
+		return nil, &RequestError{Status: 500, Message: "failed to marshal request: " + err.Error()}
+	}
+	pc := &pendingCall{
+		reqID:       "req-" + msgID,
+		msgID:       msgID,
+		connType:    connType,
+		deviceID:    deviceID,
+		op:          string(op),
+		requestJSON: reqJSON,
+		createdAt:   time.Now(),
+		respCh:      make(chan pendingResult, 1),
+	}
 	c.pending[msgID] = pc
 	rec := record.NewNoSession(deviceID, c.endpointID, payload)
+	rec.Version = version
 	sendErr := c.sendRecordLocked(connType, endpointState, rec)
 	if sendErr != nil {
 		delete(c.pending, msgID)
@@ -772,7 +804,7 @@ func (c *Controller) ListDevices() []DeviceDTO {
 	defer c.mu.Unlock()
 	out := make([]DeviceDTO, 0, len(c.wsMTPMap)+len(c.mqttMTPMap))
 	appendStates := func(ct transport.ConnType, states map[string]*endpointState) {
-		idx := c.connIndex(ct)
+		connIndexMap := c.getConnIndexMap(ct)
 		for eid, st := range states {
 			if st == nil {
 				continue
@@ -789,7 +821,7 @@ func (c *Controller) ListDevices() []DeviceDTO {
 				t := st.ConnectedAt
 				dto.ConnectedAt = &t
 			}
-			if st.ConnID != "" && idx[st.ConnID] == eid {
+			if st.ConnID != "" && connIndexMap[st.ConnID] == eid {
 				dto.LongConnStatus = true
 			}
 			out = append(out, dto)
