@@ -112,6 +112,44 @@ button {
   position: relative;
 }
 
+.controller-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.controller-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 31px;
+  height: 31px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel);
+  color: var(--muted);
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.controller-copy:hover:not(:disabled) {
+  border-color: #b6c2d2;
+  background: #fbfcfe;
+  color: var(--ink);
+}
+
+.controller-copy.copied {
+  border-color: #9fd3b5;
+  background: #eefaf2;
+  color: #1f7a4d;
+}
+
+.controller-copy:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .controller-trigger {
   display: flex;
   align-items: center;

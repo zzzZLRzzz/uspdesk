@@ -311,6 +311,7 @@ export default function App() {
   const [status, setStatus] = useState<StatusInfo | null>(null);
   const [view, setView] = useState<View>('device');
   const [infoOpen, setInfoOpen] = useState(false);
+  const [controllerCopied, setControllerCopied] = useState(false);
   const [devices, setDevices] = useState<Device[]>([]);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
@@ -581,6 +582,25 @@ export default function App() {
 
   const filteredTrace = recordDir === 'all' ? trace : trace.filter((t) => t.direction === recordDir);
 
+  const copyControllerID = async () => {
+    const value = status?.controller_id;
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = value;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    setControllerCopied(true);
+    window.setTimeout(() => setControllerCopied(false), 1500);
+  };
+
   return (
     <div className="app">
       <header className="topbar">
@@ -593,16 +613,56 @@ export default function App() {
         </div>
         <div className="topbar-right">
           <div className="controller-info">
-            <button
-              className={`controller-trigger ${infoOpen ? 'open' : ''}`}
-              onClick={() => setInfoOpen((v) => !v)}
-              aria-expanded={infoOpen}
-              aria-haspopup="true"
-            >
-              <span className="controller-trigger-label">Controller EID</span>
-              <code>{status?.controller_id ?? 'Loading...'}</code>
-              <span className="controller-caret">{infoOpen ? '▴' : '▾'}</span>
-            </button>
+            <div className="controller-bar">
+              <button
+                className={`controller-trigger ${infoOpen ? 'open' : ''}`}
+                onClick={() => setInfoOpen((v) => !v)}
+                aria-expanded={infoOpen}
+                aria-haspopup="true"
+              >
+                <span className="controller-trigger-label">Controller EID</span>
+                <code>{status?.controller_id ?? 'Loading...'}</code>
+                <span className="controller-caret">{infoOpen ? '▴' : '▾'}</span>
+              </button>
+              <button
+                className={`controller-copy ${controllerCopied ? 'copied' : ''}`}
+                onClick={copyControllerID}
+                disabled={!status?.controller_id}
+                title={controllerCopied ? 'Copied' : 'Copy Controller EID'}
+                aria-label="Copy Controller EID"
+              >
+                {controllerCopied ? (
+                  <svg
+                    viewBox="0 0 24 24"
+                    width="15"
+                    height="15"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M20 6 9 17l-5-5" />
+                  </svg>
+                ) : (
+                  <svg
+                    viewBox="0 0 24 24"
+                    width="15"
+                    height="15"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <rect x="9" y="9" width="12" height="12" rx="2" />
+                    <path d="M5 15V5a2 2 0 0 1 2-2h10" />
+                  </svg>
+                )}
+              </button>
+            </div>
             {infoOpen && (
               <div className="controller-popover">
                 <div className="popover-head">
