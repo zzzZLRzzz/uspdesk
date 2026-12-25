@@ -337,6 +337,7 @@ export default function App() {
   const [savingMQTT, setSavingMQTT] = useState(false);
   const selectedKeyRef = useRef<string | null>(null);
   const templateKeyRef = useRef<string>('');
+  const argsDraftRef = useRef<Partial<Record<Op, string>>>({});
 
   selectedKeyRef.current = selectedKey;
 
@@ -444,6 +445,7 @@ export default function App() {
     const key = `${selectedKey ?? ''}|${selectedVersion}`;
     if (templateKeyRef.current === key) return;
     templateKeyRef.current = key;
+    argsDraftRef.current = {};
     setArgsText(templateFor(op, selectedVersion));
     // op is read only when the device or its declared version changes;
     // chooseOp applies the version-aware template directly.
@@ -451,8 +453,10 @@ export default function App() {
   }, [selectedKey, selectedVersion]);
 
   const chooseOp = (next: Op) => {
+    if (next === op) return;
+    argsDraftRef.current[op] = argsText;
     setOp(next);
-    setArgsText(templateFor(next, selectedVersion));
+    setArgsText(argsDraftRef.current[next] ?? templateFor(next, selectedVersion));
     setFormError(null);
   };
 
@@ -784,7 +788,13 @@ export default function App() {
                   </div>
                   <div className="args-head">
                     <label htmlFor="args">Request arguments (JSON)</label>
-                    <button className="btn ghost small" onClick={() => setArgsText(templateFor(op, selectedVersion))}>
+                    <button
+                      className="btn ghost small"
+                      onClick={() => {
+                        delete argsDraftRef.current[op];
+                        setArgsText(templateFor(op, selectedVersion));
+                      }}
+                    >
                       Reset template
                     </button>
                   </div>
@@ -1217,9 +1227,10 @@ export default function App() {
                         <input
                           className="text-input mono"
                           value={mqttTransport?.topic ?? ''}
-                          readOnly
+                          disabled
                           spellCheck={false}
                           placeholder="usp/<controller-id>/controller"
+                          title="Controller topic is fixed and cannot be modified"
                         />
                       </label>
                       <label className="field">
