@@ -72,11 +72,12 @@ type Server struct {
 	handler         transport.Handler
 	controllerTopic string
 
-	ctx    context.Context
-	cancel context.CancelFunc
-	broker *broker.Server
-	ln     net.Listener
-	cm     *autopaho.ConnectionManager
+	ctx              context.Context
+	cancel           context.CancelFunc
+	broker           *broker.Server
+	ln               net.Listener
+	cm               *autopaho.ConnectionManager
+	keepAliveSeconds uint16
 
 	publishCh chan publishRequest
 	closed    atomic.Bool
@@ -96,6 +97,10 @@ func New(cfg Config, handler transport.Handler, log *slog.Logger) (*Server, erro
 	if cfg.KeepAlive <= 0 {
 		cfg.KeepAlive = 30 * time.Second
 	}
+	keepAliveSeconds := uint16(cfg.KeepAlive / time.Second)
+	if keepAliveSeconds == 0 {
+		keepAliveSeconds = 30
+	}
 
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
@@ -104,13 +109,14 @@ func New(cfg Config, handler transport.Handler, log *slog.Logger) (*Server, erro
 
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
-		log:             log,
-		handler:         handler,
-		controllerTopic: ControllerTopic(),
-		ctx:             ctx,
-		cancel:          cancel,
-		ln:              ln,
-		publishCh:       make(chan publishRequest, publishQueueSize),
+		log:              log,
+		handler:          handler,
+		controllerTopic:  ControllerTopic(),
+		ctx:              ctx,
+		cancel:           cancel,
+		ln:               ln,
+		publishCh:        make(chan publishRequest, publishQueueSize),
+		keepAliveSeconds: keepAliveSeconds,
 	}
 
 	caps := broker.NewDefaultServerCapabilities()
@@ -145,13 +151,9 @@ func New(cfg Config, handler transport.Handler, log *slog.Logger) (*Server, erro
 		_ = s.Close()
 		return nil, err
 	}
-	keepAlive := uint16(cfg.KeepAlive / time.Second)
-	if keepAlive == 0 {
-		keepAlive = 30
-	}
 	cm, err := autopaho.NewConnection(ctx, autopaho.ClientConfig{
 		ServerUrls:                    []*url.URL{brokerURL},
-		KeepAlive:                     keepAlive,
+		KeepAlive:                     keepAliveSeconds,
 		CleanStartOnInitialConnection: true,
 		SessionExpiryInterval:         0,
 		ConnectTimeout:                publishTimeout,

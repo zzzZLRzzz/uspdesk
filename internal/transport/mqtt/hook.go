@@ -28,6 +28,10 @@ func (h *brokerHook) Provides(b byte) bool {
 }
 
 func (h *brokerHook) OnConnect(cl *broker.Client, _ packets.Packet) error {
+	if h.server.keepAliveSeconds > 0 {
+		cl.State.Keepalive = h.server.keepAliveSeconds
+		cl.State.ServerKeepalive = true
+	}
 	h.mu.Lock()
 	h.current[cl.ID] = cl
 	h.mu.Unlock()

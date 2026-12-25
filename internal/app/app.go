@@ -253,6 +253,7 @@ func Run(parent context.Context, opts RunOptions) error {
 				ControllerID:    endpointID,
 				EndpointID:      mqttMockID,
 				Logger:          logger,
+				KeepAlive:       uint16(mqttCfg.KeepAliveSeconds),
 			})
 			mock.Start(ctx)
 		}

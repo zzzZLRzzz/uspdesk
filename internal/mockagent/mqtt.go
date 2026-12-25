@@ -28,6 +28,7 @@ type MQTTConfig struct {
 	EndpointID      string
 	Logger          *slog.Logger
 	ReconnectDelay  time.Duration
+	KeepAlive       uint16
 }
 
 // MQTTAgent is an independent mock USP Agent that talks MQTT 5 to the
@@ -59,9 +60,13 @@ func (a *MQTTAgent) run(ctx context.Context) {
 		a.opts.Logger.Error("mock agent mqtt url invalid", "url", a.opts.BrokerURL, "err", err)
 		return
 	}
+	keepAlive := a.opts.KeepAlive
+	if keepAlive == 0 {
+		keepAlive = 30
+	}
 	cfg := autopaho.ClientConfig{
 		ServerUrls:                    []*url.URL{brokerURL},
-		KeepAlive:                     30,
+		KeepAlive:                     keepAlive,
 		CleanStartOnInitialConnection: true,
 		SessionExpiryInterval:         0,
 		ConnectTimeout:                5 * time.Second,
