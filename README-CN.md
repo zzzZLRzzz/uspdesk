@@ -11,7 +11,7 @@ uspdesk 是一款使用 Go 编写的轻量级桌面 USP Controller（TR-369）�
 - 调试 TR-369 Agent，验证 Get、Set、Operate 等标准操作。
 - 在协议联调中查看收发双方的每条 USP Record 与解码后的消息内容。
 
-![Web 控制台](image.png)
+![Web 控制台](demo.png)
 
 ## 功能
 

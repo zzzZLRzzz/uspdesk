@@ -11,7 +11,7 @@ Use cases:
 - Debugging TR-369 Agents and verifying standard operations such as Get, Set and Operate.
 - Viewing every inbound and outbound USP Record and decoded message during protocol integration.
 
-![Web console](image.png)
+![Web console](demo.png)
 
 ## Features
 
