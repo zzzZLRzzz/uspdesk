@@ -1,4 +1,4 @@
-package controller_test
+package usp_test
 
 import (
 	"context"
@@ -7,29 +7,38 @@ import (
 	"testing"
 	"time"
 
-	"uspdesk/internal/controller"
+	"uspdesk/internal/entity"
 	"uspdesk/internal/mockagent"
+	"uspdesk/internal/repo/memory"
 	"uspdesk/internal/transport"
 	mqtttransport "uspdesk/internal/transport/mqtt"
+	"uspdesk/internal/usecase/usp"
 )
 
 type mqttHarness struct {
-	ctrl *controller.Controller
+	ctrl *usp.Service
 	srv  *mqtttransport.Server
 }
 
 func newMQTTHarness(t *testing.T, policy string) (*mqttHarness, context.Context) {
 	t.Helper()
 	log := discardLogger()
-	ctrl := controller.New(testControllerID, controller.Options{Policy: policy, Logger: log})
+	registry := transport.NewRegistry()
+	ctrl := usp.New(testControllerID, usp.Options{
+		Logger:     log,
+		Sessions:   memory.NewSessionStore(),
+		History:    memory.NewHistoryStore(),
+		Transports: registry,
+	})
 	srv, err := mqtttransport.New(mqtttransport.Config{
-		Listen:    "127.0.0.1:0",
-		KeepAlive: 30 * time.Second,
+		Listen:        "127.0.0.1:0",
+		KeepAlive:     30 * time.Second,
+		SessionPolicy: entity.SessionPolicy(policy),
 	}, ctrl, log)
 	if err != nil {
 		t.Fatalf("mqtt transport: %v", err)
 	}
-	ctrl.SetTransport(transport.ConnTypeMQTT, srv)
+	registry.Register(entity.ConnTypeMQTT, srv)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() {
 		cancel()
@@ -53,7 +62,7 @@ func startMQTTMockAgent(t *testing.T, h *mqttHarness, ctx context.Context, clien
 	agent.Start(ctx)
 	waitFor(t, 5*time.Second, "mqtt mock agent online", func() bool {
 		for _, d := range h.ctrl.ListDevices() {
-			if d.EndpointID == endpointID && d.ConnType == transport.ConnTypeMQTT && d.LongConnStatus && d.MTPConnStatus {
+			if d.EndpointID == endpointID && d.ConnType == entity.ConnTypeMQTT && d.LongConnStatus && d.MTPConnStatus {
 				return true
 			}
 		}
@@ -66,11 +75,11 @@ func TestMQTTNoSessionGetWithMockAgent(t *testing.T) {
 	startMQTTMockAgent(t, h, ctx, testAgentID, testAgentID)
 
 	devices := h.ctrl.ListDevices()
-	if len(devices) != 1 || devices[0].ConnType != transport.ConnTypeMQTT || devices[0].Version != "1.5" {
+	if len(devices) != 1 || devices[0].ConnType != entity.ConnTypeMQTT || devices[0].Version != "1.5" {
 		t.Fatalf("unexpected devices: %+v", devices)
 	}
 
-	entry, err := h.ctrl.SendRequest(ctx, transport.ConnTypeMQTT, testAgentID, "get",
+	entry, err := h.ctrl.SendRequest(ctx, entity.ConnTypeMQTT, testAgentID, "get",
 		json.RawMessage(`{"param_paths":["Device.DeviceInfo."],"max_depth":0}`), 3*time.Second)
 	if err != nil {
 		t.Fatalf("SendRequest: %v", err)

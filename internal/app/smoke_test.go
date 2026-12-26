@@ -248,14 +248,22 @@ func TestSmoke(t *testing.T) {
 		t.Fatalf("logs API failed: code=%d body=%s", code, body)
 	}
 
-	// Identity and config editing through the API.
+	// Identity and config editing through the API; identity lives in config.yaml.
+	configPath := filepath.Join(dataDir, "config.yaml")
+	configData, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(configData, []byte("controller:")) || !bytes.Contains(configData, []byte("endpoint_id: ")) {
+		t.Fatalf("config.yaml missing controller identity: %s", configData)
+	}
 	code, body = putJSON("/api/identity", `{"endpoint_id":"self::smoke-controller"}`)
 	if code != http.StatusOK || !bytes.Contains(body, []byte(`"restart_required":true`)) {
 		t.Fatalf("identity update failed: code=%d body=%s", code, body)
 	}
-	identityData, err := os.ReadFile(filepath.Join(dataDir, "identity.json"))
-	if err != nil || !bytes.Contains(identityData, []byte("self::smoke-controller")) {
-		t.Fatalf("identity.json not updated: err=%v data=%s", err, identityData)
+	configData, err = os.ReadFile(configPath)
+	if err != nil || !bytes.Contains(configData, []byte("endpoint_id: self::smoke-controller")) {
+		t.Fatalf("config.yaml identity not updated: err=%v data=%s", err, configData)
 	}
 
 	_, body = get("/api/config")
@@ -278,11 +286,11 @@ func TestSmoke(t *testing.T) {
 	if code != http.StatusOK || !bytes.Contains(body, []byte(`"restart_required":true`)) {
 		t.Fatalf("valid mqtt config rejected: code=%d body=%s", code, body)
 	}
-	configData, err := os.ReadFile(filepath.Join(dataDir, "config.yaml"))
+	configData, err = os.ReadFile(configPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"0.0.0.0:18090", "/usp2", "0.0.0.0:18830"} {
+	for _, want := range []string{"0.0.0.0:18090", "/usp2", "0.0.0.0:18830", "endpoint_id: self::smoke-controller"} {
 		if !bytes.Contains(configData, []byte(want)) {
 			t.Fatalf("config.yaml missing %q:\n%s", want, configData)
 		}

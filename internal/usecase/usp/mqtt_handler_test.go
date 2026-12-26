@@ -1,4 +1,4 @@
-package controller_test
+package usp_test
 
 import (
 	"context"
@@ -9,8 +9,10 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	"uspdesk/internal/controller"
+	"uspdesk/internal/entity"
+	"uspdesk/internal/repo/memory"
 	"uspdesk/internal/transport"
+	"uspdesk/internal/usecase/usp"
 	"uspdesk/internal/usp/pb"
 	"uspdesk/internal/usp/record"
 )
@@ -22,7 +24,7 @@ type sendCall struct {
 
 type evictCall struct {
 	target string
-	reason transport.CloseReason
+	reason entity.CloseReason
 	detail string
 }
 
@@ -39,7 +41,7 @@ func (f *fakeTransport) Send(target string, payload []byte) error {
 	return nil
 }
 
-func (f *fakeTransport) Evict(target string, reason transport.CloseReason, detail string) {
+func (f *fakeTransport) Evict(target string, reason entity.CloseReason, detail string) {
 	f.mu.Lock()
 	f.evicted = append(f.evicted, evictCall{target: target, reason: reason, detail: detail})
 	f.mu.Unlock()
@@ -51,35 +53,56 @@ func (f *fakeTransport) snapshot() ([]sendCall, []evictCall) {
 	return append([]sendCall(nil), f.sent...), append([]evictCall(nil), f.evicted...)
 }
 
-func mqttConn(id string) transport.ConnInfo {
-	return transport.ConnInfo{ID: id, Type: transport.ConnTypeMQTT, RemoteAddr: "127.0.0.1:12345"}
+func mqttConn(id string) entity.ConnInfo {
+	return mqttConnWithPolicy(id, entity.SessionPolicyReplace)
 }
 
-func connectMQTT(t *testing.T, ctrl *controller.Controller, connID, endpointID, replyTopic string) {
+func mqttConnWithPolicy(id string, policy entity.SessionPolicy) entity.ConnInfo {
+	return entity.ConnInfo{ID: id, Type: entity.ConnTypeMQTT, RemoteAddr: "127.0.0.1:12345", SessionPolicy: policy}
+}
+
+func newServiceWithTransport(ft transport.Transport) *usp.Service {
+	registry := transport.NewRegistry()
+	if ft != nil {
+		registry.Register(entity.ConnTypeMQTT, ft)
+	}
+	return usp.New(testControllerID, usp.Options{
+		Logger:     discardLogger(),
+		Sessions:   memory.NewSessionStore(),
+		History:    memory.NewHistoryStore(),
+		Transports: registry,
+	})
+}
+
+func connectMQTTWith(t *testing.T, ctrl *usp.Service, conn entity.ConnInfo, endpointID, replyTopic string) {
 	t.Helper()
-	ctrl.OnOpen(mqttConn(connID))
+	ctrl.OnOpen(conn)
 	rec := record.NewMQTTConnect(testControllerID, endpointID, replyTopic)
 	raw, err := proto.Marshal(rec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctrl.OnRecord(mqttConn(connID), rec, raw)
+	ctrl.OnRecord(conn, rec, raw)
+}
+
+func connectMQTT(t *testing.T, ctrl *usp.Service, connID, endpointID, replyTopic string) {
+	t.Helper()
+	connectMQTTWith(t, ctrl, mqttConn(connID), endpointID, replyTopic)
 }
 
 func TestMQTTConnectReplaceAndOutboundTopic(t *testing.T) {
-	ctrl := controller.New(testControllerID, controller.Options{Policy: "replace", Logger: discardLogger()})
 	ft := &fakeTransport{}
-	ctrl.SetTransport(transport.ConnTypeMQTT, ft)
+	ctrl := newServiceWithTransport(ft)
 
 	connectMQTT(t, ctrl, "client-old", testAgentID, "usp/agent-old/endpoint")
 	devices := ctrl.ListDevices()
-	if len(devices) != 1 || devices[0].ConnType != transport.ConnTypeMQTT || !devices[0].LongConnStatus || !devices[0].MTPConnStatus {
+	if len(devices) != 1 || devices[0].ConnType != entity.ConnTypeMQTT || !devices[0].LongConnStatus || !devices[0].MTPConnStatus {
 		t.Fatalf("unexpected devices after connect: %+v", devices)
 	}
 
 	// Outbound records target the subscribed topic advertised in MQTTConnect.
 	ctx := context.Background()
-	entry, err := ctrl.SendRequest(ctx, transport.ConnTypeMQTT, testAgentID, "get", json.RawMessage(`{"param_paths":["Device."]}`), 50*time.Millisecond)
+	entry, err := ctrl.SendRequest(ctx, entity.ConnTypeMQTT, testAgentID, "get", json.RawMessage(`{"param_paths":["Device."]}`), 50*time.Millisecond)
 	if err != nil {
 		t.Fatalf("SendRequest: %v", err)
 	}
@@ -101,7 +124,7 @@ func TestMQTTConnectReplaceAndOutboundTopic(t *testing.T) {
 	// A second client claiming the same endpoint replaces the first in replace mode.
 	connectMQTT(t, ctrl, "client-new", testAgentID, "usp/agent-new/endpoint")
 	_, evicted := ft.snapshot()
-	if len(evicted) != 1 || evicted[0].target != "client-old" || evicted[0].reason != transport.CloseNormal {
+	if len(evicted) != 1 || evicted[0].target != "client-old" || evicted[0].reason != entity.CloseNormal {
 		t.Fatalf("unexpected evictions: %+v", evicted)
 	}
 
@@ -113,7 +136,7 @@ func TestMQTTConnectReplaceAndOutboundTopic(t *testing.T) {
 	}
 
 	// The new reply topic is used for subsequent outbound records.
-	_, _ = ctrl.SendRequest(ctx, transport.ConnTypeMQTT, testAgentID, "get", json.RawMessage(`{"param_paths":["Device."]}`), 20*time.Millisecond)
+	_, _ = ctrl.SendRequest(ctx, entity.ConnTypeMQTT, testAgentID, "get", json.RawMessage(`{"param_paths":["Device."]}`), 20*time.Millisecond)
 	sent, _ = ft.snapshot()
 	if len(sent) != 2 || sent[1].target != "usp/agent-new/endpoint" {
 		t.Fatalf("unexpected outbound targets after replace: %+v", sent)
@@ -128,15 +151,17 @@ func TestMQTTConnectReplaceAndOutboundTopic(t *testing.T) {
 }
 
 func TestMQTTConnectRejectPolicy(t *testing.T) {
-	ctrl := controller.New(testControllerID, controller.Options{Policy: "reject", Logger: discardLogger()})
 	ft := &fakeTransport{}
-	ctrl.SetTransport(transport.ConnTypeMQTT, ft)
+	ctrl := newServiceWithTransport(ft)
 
-	connectMQTT(t, ctrl, "client-first", testAgentID, "usp/first/endpoint")
-	connectMQTT(t, ctrl, "client-second", testAgentID, "usp/second/endpoint")
+	rejectConn := func(id string) entity.ConnInfo {
+		return mqttConnWithPolicy(id, entity.SessionPolicyReject)
+	}
+	connectMQTTWith(t, ctrl, rejectConn("client-first"), testAgentID, "usp/first/endpoint")
+	connectMQTTWith(t, ctrl, rejectConn("client-second"), testAgentID, "usp/second/endpoint")
 
 	_, evicted := ft.snapshot()
-	if len(evicted) != 1 || evicted[0].target != "client-second" || evicted[0].reason != transport.ClosePolicyViolation {
+	if len(evicted) != 1 || evicted[0].target != "client-second" || evicted[0].reason != entity.ClosePolicyViolation {
 		t.Fatalf("unexpected evictions: %+v", evicted)
 	}
 	// The rejected client's close must not affect the established session.
@@ -147,10 +172,11 @@ func TestMQTTConnectRejectPolicy(t *testing.T) {
 	}
 
 	// Invalid reply topics are ignored and do not replace the session.
-	ctrl.OnOpen(mqttConn("client-bad"))
+	badConn := rejectConn("client-bad")
+	ctrl.OnOpen(badConn)
 	rec := record.NewMQTTConnect(testControllerID, testAgentID, "usp/+/endpoint")
 	raw, _ := proto.Marshal(rec)
-	ctrl.OnRecord(mqttConn("client-bad"), rec, raw)
+	ctrl.OnRecord(badConn, rec, raw)
 	devices = ctrl.ListDevices()
 	if len(devices) != 1 || !devices[0].MTPConnStatus {
 		t.Fatalf("wildcard reply topic changed session: %+v", devices)
@@ -158,7 +184,7 @@ func TestMQTTConnectRejectPolicy(t *testing.T) {
 }
 
 func TestOnRecordFromUnknownConnectionIgnored(t *testing.T) {
-	ctrl := controller.New(testControllerID, controller.Options{Policy: "replace", Logger: discardLogger()})
+	ctrl := newServiceWithTransport(nil)
 	rec := record.NewMQTTConnect(testControllerID, testAgentID, "usp/agent/endpoint")
 	raw, _ := proto.Marshal(rec)
 	// No OnOpen: the controller does not know this connection.

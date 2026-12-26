@@ -1,4 +1,4 @@
-package controller_test
+package usp_test
 
 import (
 	"context"
@@ -13,10 +13,12 @@ import (
 	"github.com/coder/websocket"
 	"google.golang.org/protobuf/proto"
 
-	"uspdesk/internal/controller"
+	"uspdesk/internal/entity"
 	"uspdesk/internal/mockagent"
+	"uspdesk/internal/repo/memory"
 	"uspdesk/internal/transport"
 	"uspdesk/internal/transport/ws"
+	"uspdesk/internal/usecase/usp"
 	"uspdesk/internal/usp/pb"
 	"uspdesk/internal/usp/record"
 )
@@ -31,7 +33,7 @@ func discardLogger() *slog.Logger {
 }
 
 type harness struct {
-	ctrl  *controller.Controller
+	ctrl  *usp.Service
 	ts    *httptest.Server
 	wsURL string
 }
@@ -43,12 +45,20 @@ func newHarness(t *testing.T) (*harness, context.Context) {
 func newHarnessWithPolicy(t *testing.T, policy string) (*harness, context.Context) {
 	t.Helper()
 	log := discardLogger()
-	ctrl := controller.New(testControllerID, controller.Options{
-		Policy: policy,
-		Logger: log,
+	registry := transport.NewRegistry()
+	ctrl := usp.New(testControllerID, usp.Options{
+		Logger:     log,
+		Sessions:   memory.NewSessionStore(),
+		History:    memory.NewHistoryStore(),
+		Transports: registry,
 	})
-	wsSrv := ws.New(ws.Config{Path: "/usp", PingInterval: 5 * time.Second, PongTimeout: 15 * time.Second}, ctrl, log)
-	ctrl.SetTransport(transport.ConnTypeWS, wsSrv)
+	wsSrv := ws.New(ws.Config{
+		Path:          "/usp",
+		PingInterval:  5 * time.Second,
+		PongTimeout:   15 * time.Second,
+		SessionPolicy: entity.SessionPolicy(policy),
+	}, ctrl, log)
+	registry.Register(entity.ConnTypeWS, wsSrv)
 	ts := httptest.NewServer(wsSrv)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -110,9 +120,9 @@ func writeRecord(t *testing.T, conn *websocket.Conn, rec *pb.Record) {
 	}
 }
 
-func send(t *testing.T, ctx context.Context, h *harness, op, args string) *controller.HistoryEntry {
+func send(t *testing.T, ctx context.Context, h *harness, op, args string) *entity.HistoryEntry {
 	t.Helper()
-	entry, err := h.ctrl.SendRequest(ctx, transport.ConnTypeWS, testAgentID, op, json.RawMessage(args), 2*time.Second)
+	entry, err := h.ctrl.SendRequest(ctx, entity.ConnTypeWS, testAgentID, op, json.RawMessage(args), 2*time.Second)
 	if err != nil {
 		t.Fatalf("%s: SendRequest error: %v", op, err)
 	}
@@ -122,7 +132,7 @@ func send(t *testing.T, ctx context.Context, h *harness, op, args string) *contr
 	return entry
 }
 
-func mustContain(t *testing.T, entry *controller.HistoryEntry, parts ...string) {
+func mustContain(t *testing.T, entry *entity.HistoryEntry, parts ...string) {
 	t.Helper()
 	for _, part := range parts {
 		if !strings.Contains(entry.ResponseJSON, part) {
@@ -137,7 +147,7 @@ func TestNoSessionOperationsWithMockAgent(t *testing.T) {
 
 	// Device metadata
 	devices := h.ctrl.ListDevices()
-	if len(devices) != 1 || devices[0].EndpointID != testAgentID || devices[0].ConnType != transport.ConnTypeWS || devices[0].Version != "1.5" {
+	if len(devices) != 1 || devices[0].EndpointID != testAgentID || devices[0].ConnType != entity.ConnTypeWS || devices[0].Version != "1.5" {
 		t.Fatalf("unexpected devices: %+v", devices)
 	}
 	if devices[0].SessionMode != "no_session_context" {
@@ -300,7 +310,7 @@ func TestRequestTimeoutAndSelfEndpointID(t *testing.T) {
 	})
 
 	start := time.Now()
-	entry, err := h.ctrl.SendRequest(ctx, transport.ConnTypeWS, silentID, "get", json.RawMessage(`{"param_paths":["Device.DeviceInfo."]}`), 150*time.Millisecond)
+	entry, err := h.ctrl.SendRequest(ctx, entity.ConnTypeWS, silentID, "get", json.RawMessage(`{"param_paths":["Device.DeviceInfo."]}`), 150*time.Millisecond)
 	if err != nil {
 		t.Fatalf("SendRequest: %v", err)
 	}

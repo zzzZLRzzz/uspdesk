@@ -119,7 +119,7 @@ func (a *MQTTAgent) onConnected(ctx context.Context, cm *autopaho.ConnectionMana
 		a.opts.Logger.Warn("mock agent mqtt connect record failed", "err", err)
 		return
 	}
-	a.opts.Logger.Info("mock agent connected", "mtp", "mqtt", "endpoint", a.opts.EndpointID, "controller", a.opts.ControllerID, "broker", a.opts.BrokerURL, "topic", a.opts.AgentTopic)
+	a.opts.Logger.Info(fmt.Sprintf("mock agent %s connected, broker=%s, topic=%s", a.opts.EndpointID, a.opts.BrokerURL, a.opts.AgentTopic))
 }
 
 func (a *MQTTAgent) handleMessage(ctx context.Context, cm *autopaho.ConnectionManager, payload []byte) {

@@ -99,7 +99,7 @@ func (a *Agent) runOnce(ctx context.Context) error {
 	if err := a.writeRecord(ctx, conn, record.NewWebSocketConnect(a.opts.ControllerID, a.opts.EndpointID)); err != nil {
 		return fmt.Errorf("send connect record: %w", err)
 	}
-	a.opts.Logger.Info("mock agent connected", "endpoint", a.opts.EndpointID, "controller", a.opts.ControllerID, "url", a.opts.URL)
+	a.opts.Logger.Info(fmt.Sprintf("mock agent %s connected, url=%s", a.opts.EndpointID, a.opts.URL))
 
 	for {
 		mt, data, err := conn.Read(ctx)

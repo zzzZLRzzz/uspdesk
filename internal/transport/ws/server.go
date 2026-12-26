@@ -11,6 +11,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"uspdesk/internal/entity"
 	"uspdesk/internal/transport"
 )
 
@@ -18,18 +19,20 @@ const subprotocolV1USP = "v1.usp"
 
 // Config holds the WebSocket transport settings.
 type Config struct {
-	Path         string
-	PingInterval time.Duration
-	PongTimeout  time.Duration
+	Path          string
+	PingInterval  time.Duration
+	PongTimeout   time.Duration
+	SessionPolicy entity.SessionPolicy
 }
 
 type Server struct {
-	path         string
-	handler      transport.Handler
-	log          *slog.Logger
-	pingInterval time.Duration
-	pongWait     time.Duration
-	nextID       atomic.Uint64
+	path          string
+	handler       transport.Handler
+	log           *slog.Logger
+	pingInterval  time.Duration
+	pongWait      time.Duration
+	sessionPolicy entity.SessionPolicy
+	nextID        atomic.Uint64
 
 	mu    sync.Mutex
 	conns map[string]*Conn
@@ -53,13 +56,17 @@ func New(cfg Config, handler transport.Handler, log *slog.Logger) *Server {
 	if cfg.PongTimeout <= 0 {
 		cfg.PongTimeout = 60 * time.Second
 	}
+	if cfg.SessionPolicy == "" {
+		cfg.SessionPolicy = entity.SessionPolicyReplace
+	}
 	return &Server{
-		path:         cfg.Path,
-		handler:      handler,
-		log:          log,
-		pingInterval: cfg.PingInterval,
-		pongWait:     cfg.PongTimeout,
-		conns:        make(map[string]*Conn),
+		path:          cfg.Path,
+		handler:       handler,
+		log:           log,
+		pingInterval:  cfg.PingInterval,
+		pongWait:      cfg.PongTimeout,
+		sessionPolicy: cfg.SessionPolicy,
+		conns:         make(map[string]*Conn),
 	}
 }
 
@@ -76,7 +83,7 @@ func (s *Server) Send(connID string, payload []byte) error {
 }
 
 // Evict closes the WebSocket connection with the given connection ID.
-func (s *Server) Evict(connID string, reason transport.CloseReason, detail string) {
+func (s *Server) Evict(connID string, reason entity.CloseReason, detail string) {
 	s.mu.Lock()
 	c := s.conns[connID]
 	s.mu.Unlock()

@@ -184,7 +184,6 @@ interface StatusInfo {
   plaintext: boolean;
   data_dir: string;
   config_path: string;
-  identity_path: string;
   transports: TransportStatus[];
 }
 
@@ -498,7 +497,7 @@ export default function App() {
         body: JSON.stringify({ endpoint_id: identityInput }),
       });
       setIdentityInput(r.endpoint_id);
-      setIdentityMsg({ kind: 'ok', text: 'Saved to identity.json. Restart uspdesk to apply.' });
+      setIdentityMsg({ kind: 'ok', text: 'Saved to config.yaml. Restart uspdesk to apply.' });
     } catch (e) {
       setIdentityMsg({ kind: 'error', text: (e as Error).message });
     } finally {
@@ -1146,8 +1145,9 @@ export default function App() {
               <section className="card settings-card">
                 <h3>Controller Endpoint ID</h3>
                 <p className="settings-desc">
-                  Saved to <code>identity.json</code> and applied after <strong>restarting uspdesk</strong>. Must follow
-                  TR-369 2.2 (for example <code>uuid::...</code> or <code>self::my-controller</code>).
+                  Saved to <code>config.yaml</code> and applied after <strong>restarting uspdesk</strong>. Empty values
+                  are auto-generated on startup. Must follow TR-369 2.2 (for example <code>uuid::...</code> or{' '}
+                  <code>self::my-controller</code>).
                 </p>
                 <div className="inline-form">
                   <input

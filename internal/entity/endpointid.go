@@ -1,76 +1,16 @@
-package endpointid
+package entity
 
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 )
 
-type File struct {
-	EndpointID string `json:"endpoint_id"`
-}
-
-func Path(dataDir string) string {
-	return filepath.Join(dataDir, "identity.json")
-}
-
-// LoadOrCreate reads identity.json, creating a uuid-based Endpoint ID on first run.
-func LoadOrCreate(dataDir string) (string, error) {
-	id, err := Load(dataDir)
-	if err == nil {
-		return id, nil
-	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return "", err
-	}
-	generated, err := Generate()
-	if err != nil {
-		return "", err
-	}
-	if err := Save(dataDir, generated); err != nil {
-		return "", err
-	}
-	return generated, nil
-}
-
-func Load(dataDir string) (string, error) {
-	data, err := os.ReadFile(Path(dataDir))
-	if err != nil {
-		return "", err
-	}
-	var f File
-	if err := json.Unmarshal(data, &f); err != nil {
-		return "", fmt.Errorf("parse %s: %w", Path(dataDir), err)
-	}
-	if err := Validate(f.EndpointID); err != nil {
-		return "", fmt.Errorf("invalid endpoint_id in %s: %w", Path(dataDir), err)
-	}
-	return f.EndpointID, nil
-}
-
-func Save(dataDir, endpointID string) error {
-	if err := Validate(endpointID); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dataDir, 0o755); err != nil {
-		return err
-	}
-	body, err := json.MarshalIndent(File{EndpointID: endpointID}, "", "  ")
-	if err != nil {
-		return err
-	}
-	body = append(body, '\n')
-	return os.WriteFile(Path(dataDir), body, 0o600)
-}
-
-// Generate returns a fresh uuid-scheme Endpoint ID: uuid::<uuid-v4>.
-func Generate() (string, error) {
+// GenerateEndpointID returns a fresh uuid-scheme Endpoint ID: uuid::<uuid-v4>.
+func GenerateEndpointID() (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", err
@@ -88,9 +28,10 @@ var allowedSchemes = map[string]bool{
 	"doc": true, "fqdn": true,
 }
 
-// Validate checks an Endpoint ID against TR-369 §2.2: A-01/R-ARC.2a (format),
-// A-02/R-ARC.5 and R-ARC.6 (instance-id), and A-04/R-ARC.3 (reserved OUI and PEN).
-func Validate(endpointID string) error {
+// ValidateEndpointID checks an Endpoint ID against TR-369 §2.2:
+// A-01/R-ARC.2a (format), A-02/R-ARC.5 and R-ARC.6 (instance-id), and
+// A-04/R-ARC.3 (reserved OUI and PEN).
+func ValidateEndpointID(endpointID string) error {
 	if endpointID == "" {
 		return errors.New("endpoint ID must not be empty")
 	}

@@ -95,8 +95,8 @@ npm run build
 cd ..
 
 # Linux 可执行文件
-go build -trimpath -o dist/uspdesk-linux .
+go build -trimpath -o dist/uspdesk-linux ./cmd/uspdesk
 
 # Windows 可执行文件（交叉编译）
-GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o dist/uspdesk.exe .
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o dist/uspdesk.exe ./cmd/uspdesk
 ```

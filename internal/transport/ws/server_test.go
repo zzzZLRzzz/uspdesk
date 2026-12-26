@@ -14,35 +14,35 @@ import (
 	"github.com/coder/websocket"
 	"google.golang.org/protobuf/proto"
 
-	"uspdesk/internal/transport"
+	"uspdesk/internal/entity"
 	"uspdesk/internal/usp/pb"
 	"uspdesk/internal/usp/record"
 )
 
 type recordEvent struct {
-	conn transport.ConnInfo
+	conn entity.ConnInfo
 	rec  *pb.Record
 	raw  []byte
 }
 
 type testHandler struct {
-	opened  chan transport.ConnInfo
+	opened  chan entity.ConnInfo
 	records chan recordEvent
-	closed  chan transport.ConnInfo
+	closed  chan entity.ConnInfo
 }
 
-func (h *testHandler) OnOpen(c transport.ConnInfo) {
+func (h *testHandler) OnOpen(c entity.ConnInfo) {
 	select {
 	case h.opened <- c:
 	default:
 	}
 }
 
-func (h *testHandler) OnRecord(c transport.ConnInfo, rec *pb.Record, raw []byte) {
+func (h *testHandler) OnRecord(c entity.ConnInfo, rec *pb.Record, raw []byte) {
 	h.records <- recordEvent{conn: c, rec: rec, raw: raw}
 }
 
-func (h *testHandler) OnClose(c transport.ConnInfo, _ error) {
+func (h *testHandler) OnClose(c entity.ConnInfo, _ error) {
 	select {
 	case h.closed <- c:
 	default:
@@ -52,9 +52,9 @@ func (h *testHandler) OnClose(c transport.ConnInfo, _ error) {
 func newTestServerWithConfig(t *testing.T, cfg Config) (*httptest.Server, *testHandler) {
 	t.Helper()
 	h := &testHandler{
-		opened:  make(chan transport.ConnInfo, 8),
+		opened:  make(chan entity.ConnInfo, 8),
 		records: make(chan recordEvent, 16),
-		closed:  make(chan transport.ConnInfo, 8),
+		closed:  make(chan entity.ConnInfo, 8),
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	srv := New(cfg, h, log)

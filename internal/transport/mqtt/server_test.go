@@ -15,15 +15,15 @@ import (
 	"github.com/eclipse/paho.golang/paho"
 	"google.golang.org/protobuf/proto"
 
-	"uspdesk/internal/transport"
+	"uspdesk/internal/entity"
 	"uspdesk/internal/usp/pb"
 	"uspdesk/internal/usp/record"
 )
 
 type testHandler struct {
 	mu      sync.Mutex
-	opened  []transport.ConnInfo
-	closed  []transport.ConnInfo
+	opened  []entity.ConnInfo
+	closed  []entity.ConnInfo
 	records chan *pb.Record
 }
 
@@ -31,17 +31,17 @@ func newTestHandler() *testHandler {
 	return &testHandler{records: make(chan *pb.Record, 16)}
 }
 
-func (h *testHandler) OnOpen(conn transport.ConnInfo) {
+func (h *testHandler) OnOpen(conn entity.ConnInfo) {
 	h.mu.Lock()
 	h.opened = append(h.opened, conn)
 	h.mu.Unlock()
 }
 
-func (h *testHandler) OnRecord(_ transport.ConnInfo, rec *pb.Record, _ []byte) {
+func (h *testHandler) OnRecord(_ entity.ConnInfo, rec *pb.Record, _ []byte) {
 	h.records <- rec
 }
 
-func (h *testHandler) OnClose(conn transport.ConnInfo, _ error) {
+func (h *testHandler) OnClose(conn entity.ConnInfo, _ error) {
 	h.mu.Lock()
 	h.closed = append(h.closed, conn)
 	h.mu.Unlock()

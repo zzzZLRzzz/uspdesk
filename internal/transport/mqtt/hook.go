@@ -7,7 +7,7 @@ import (
 	"github.com/mochi-mqtt/server/v2/packets"
 	"google.golang.org/protobuf/proto"
 
-	"uspdesk/internal/transport"
+	"uspdesk/internal/entity"
 	"uspdesk/internal/usp/pb"
 )
 
@@ -36,10 +36,11 @@ func (h *brokerHook) OnConnect(cl *broker.Client, _ packets.Packet) error {
 	h.current[cl.ID] = cl
 	h.mu.Unlock()
 	if h.server.handler != nil {
-		h.server.handler.OnOpen(transport.ConnInfo{
-			ID:         cl.ID,
-			Type:       transport.ConnTypeMQTT,
-			RemoteAddr: cl.Net.Remote,
+		h.server.handler.OnOpen(entity.ConnInfo{
+			ID:            cl.ID,
+			Type:          entity.ConnTypeMQTT,
+			RemoteAddr:    cl.Net.Remote,
+			SessionPolicy: h.server.sessionPolicy,
 		})
 	}
 	return nil
@@ -54,10 +55,11 @@ func (h *brokerHook) OnDisconnect(cl *broker.Client, err error, _ bool) {
 	delete(h.current, cl.ID)
 	h.mu.Unlock()
 	if h.server.handler != nil {
-		h.server.handler.OnClose(transport.ConnInfo{
-			ID:         cl.ID,
-			Type:       transport.ConnTypeMQTT,
-			RemoteAddr: cl.Net.Remote,
+		h.server.handler.OnClose(entity.ConnInfo{
+			ID:            cl.ID,
+			Type:          entity.ConnTypeMQTT,
+			RemoteAddr:    cl.Net.Remote,
+			SessionPolicy: h.server.sessionPolicy,
 		}, err)
 	}
 }
@@ -82,10 +84,11 @@ func (h *brokerHook) OnPublished(cl *broker.Client, pk packets.Packet) {
 		return
 	}
 	if h.server.handler != nil {
-		h.server.handler.OnRecord(transport.ConnInfo{
-			ID:         cl.ID,
-			Type:       transport.ConnTypeMQTT,
-			RemoteAddr: cl.Net.Remote,
+		h.server.handler.OnRecord(entity.ConnInfo{
+			ID:            cl.ID,
+			Type:          entity.ConnTypeMQTT,
+			RemoteAddr:    cl.Net.Remote,
+			SessionPolicy: h.server.sessionPolicy,
 		}, rec, pk.Payload)
 	}
 }

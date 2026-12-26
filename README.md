@@ -95,8 +95,8 @@ npm run build
 cd ..
 
 # Linux binary
-go build -trimpath -o dist/uspdesk-linux .
+go build -trimpath -o dist/uspdesk-linux ./cmd/uspdesk
 
 # Windows binary (cross-compile)
-GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o dist/uspdesk.exe .
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o dist/uspdesk.exe ./cmd/uspdesk
 ```

@@ -9,7 +9,7 @@ import (
 	"github.com/coder/websocket"
 	"google.golang.org/protobuf/proto"
 
-	"uspdesk/internal/transport"
+	"uspdesk/internal/entity"
 	"uspdesk/internal/usp/pb"
 )
 
@@ -37,8 +37,13 @@ type Conn struct {
 	finishOnce    sync.Once
 }
 
-func (c *Conn) info() transport.ConnInfo {
-	return transport.ConnInfo{ID: c.id, Type: transport.ConnTypeWS, RemoteAddr: c.remoteAddr}
+func (c *Conn) info() entity.ConnInfo {
+	return entity.ConnInfo{
+		ID:            c.id,
+		Type:          entity.ConnTypeWS,
+		RemoteAddr:    c.remoteAddr,
+		SessionPolicy: c.srv.sessionPolicy,
+	}
 }
 
 func (c *Conn) sendBinary(data []byte) error {
@@ -60,12 +65,12 @@ func (c *Conn) sendBinary(data []byte) error {
 // close requests a graceful WebSocket close handshake for the given generic
 // close reason. It never blocks: the handshake can wait up to five seconds
 // for an unresponsive peer, so it runs in the background.
-func (c *Conn) close(reason transport.CloseReason, detail string) {
+func (c *Conn) close(reason entity.CloseReason, detail string) {
 	var code websocket.StatusCode
 	switch reason {
-	case transport.CloseNormal:
+	case entity.CloseNormal:
 		code = websocket.StatusNormalClosure
-	case transport.ClosePolicyViolation:
+	case entity.ClosePolicyViolation:
 		code = websocket.StatusPolicyViolation
 	default:
 		code = websocket.StatusInternalError

@@ -1,4 +1,4 @@
-package controller_test
+package usp_test
 
 import (
 	"bytes"
@@ -12,12 +12,25 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	"uspdesk/internal/controller"
+	"uspdesk/internal/entity"
+	"uspdesk/internal/repo/memory"
 	"uspdesk/internal/transport"
+	"uspdesk/internal/usecase/usp"
 	"uspdesk/internal/usp/msg"
 	"uspdesk/internal/usp/pb"
 	"uspdesk/internal/usp/record"
 )
+
+func newVersionTestService(log *slog.Logger) (*usp.Service, *transport.Registry) {
+	registry := transport.NewRegistry()
+	svc := usp.New(testControllerID, usp.Options{
+		Logger:     log,
+		Sessions:   memory.NewSessionStore(),
+		History:    memory.NewHistoryStore(),
+		Transports: registry,
+	})
+	return svc, registry
+}
 
 type captureTransport struct {
 	sent chan []byte
@@ -28,13 +41,13 @@ func (t *captureTransport) Send(_ string, payload []byte) error {
 	return nil
 }
 
-func (t *captureTransport) Evict(string, transport.CloseReason, string) {}
+func (t *captureTransport) Evict(string, entity.CloseReason, string) {}
 
-func connectPeer(t *testing.T, ctrl *controller.Controller, peerID, version string) (transport.ConnInfo, *captureTransport) {
+func connectPeer(t *testing.T, ctrl *usp.Service, registry *transport.Registry, peerID, version string) (entity.ConnInfo, *captureTransport) {
 	t.Helper()
 	cap := &captureTransport{sent: make(chan []byte, 8)}
-	ctrl.SetTransport(transport.ConnTypeWS, cap)
-	conn := transport.ConnInfo{ID: "conn-1", Type: transport.ConnTypeWS, RemoteAddr: "127.0.0.1:1234"}
+	registry.Register(entity.ConnTypeWS, cap)
+	conn := entity.ConnInfo{ID: "conn-1", Type: entity.ConnTypeWS, RemoteAddr: "127.0.0.1:1234"}
 	ctrl.OnOpen(conn)
 	rec := record.NewWebSocketConnect(testControllerID, peerID)
 	rec.Version = version
@@ -47,20 +60,20 @@ func connectPeer(t *testing.T, ctrl *controller.Controller, peerID, version stri
 }
 
 type requestResult struct {
-	entry *controller.HistoryEntry
+	entry *entity.HistoryEntry
 	err   error
 }
 
-func startGetRequest(ctrl *controller.Controller, peerID, args string, timeout time.Duration) <-chan requestResult {
+func startGetRequest(ctrl *usp.Service, peerID, args string, timeout time.Duration) <-chan requestResult {
 	done := make(chan requestResult, 1)
 	go func() {
-		e, err := ctrl.SendRequest(context.Background(), transport.ConnTypeWS, peerID, "get", json.RawMessage(args), timeout)
+		e, err := ctrl.SendRequest(context.Background(), entity.ConnTypeWS, peerID, "get", json.RawMessage(args), timeout)
 		done <- requestResult{e, err}
 	}()
 	return done
 }
 
-func replyWithGetResp(t *testing.T, ctrl *controller.Controller, conn transport.ConnInfo, peerID, version string, req *pb.Msg) {
+func replyWithGetResp(t *testing.T, ctrl *usp.Service, conn entity.ConnInfo, peerID, version string, req *pb.Msg) {
 	t.Helper()
 	respMsg := &pb.Msg{
 		Header: &pb.Header{MsgId: req.GetHeader().GetMsgId(), MsgType: pb.Header_GET_RESP},
@@ -83,8 +96,8 @@ func replyWithGetResp(t *testing.T, ctrl *controller.Controller, conn transport.
 
 func TestAgentVersionAdaptation(t *testing.T) {
 	const peerID = "self::legacy-agent-1"
-	ctrl := controller.New(testControllerID, controller.Options{Logger: discardLogger()})
-	conn, cap := connectPeer(t, ctrl, peerID, "1.0")
+	ctrl, registry := newVersionTestService(discardLogger())
+	conn, cap := connectPeer(t, ctrl, registry, peerID, "1.0")
 
 	devices := ctrl.ListDevices()
 	if len(devices) != 1 || devices[0].Version != "1.0" {
@@ -130,8 +143,8 @@ func TestAgentVersionAdaptation(t *testing.T) {
 
 func TestVersionGatedFieldsRejectedForOlderAgent(t *testing.T) {
 	const peerID = "self::legacy-agent-2"
-	ctrl := controller.New(testControllerID, controller.Options{Logger: discardLogger()})
-	connectPeer(t, ctrl, peerID, "1.0")
+	ctrl, registry := newVersionTestService(discardLogger())
+	connectPeer(t, ctrl, registry, peerID, "1.0")
 
 	cases := []struct {
 		op   string
@@ -142,8 +155,8 @@ func TestVersionGatedFieldsRejectedForOlderAgent(t *testing.T) {
 		{"get_supported_dm", `{"obj_paths":["Device."],"return_unique_key_sets":true}`, "return_unique_key_sets"},
 	}
 	for _, tc := range cases {
-		_, err := ctrl.SendRequest(context.Background(), transport.ConnTypeWS, peerID, tc.op, json.RawMessage(tc.args), time.Second)
-		var reqErr *controller.RequestError
+		_, err := ctrl.SendRequest(context.Background(), entity.ConnTypeWS, peerID, tc.op, json.RawMessage(tc.args), time.Second)
+		var reqErr *entity.RequestError
 		if !errors.As(err, &reqErr) || reqErr.Status != 400 || !strings.Contains(reqErr.Message, tc.want) {
 			t.Errorf("%s: err = %v, want 400 mentioning %q", tc.op, err, tc.want)
 		}
@@ -154,8 +167,8 @@ func TestAgentVersionFallbackWarns(t *testing.T) {
 	const peerID = "self::future-agent-1"
 	var logBuf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	ctrl := controller.New(testControllerID, controller.Options{Logger: logger})
-	_, cap := connectPeer(t, ctrl, peerID, "2.0")
+	ctrl, registry := newVersionTestService(logger)
+	_, cap := connectPeer(t, ctrl, registry, peerID, "2.0")
 
 	_ = startGetRequest(ctrl, peerID, `{"param_paths":["Device."]}`, 150*time.Millisecond)
 	raw := <-cap.sent

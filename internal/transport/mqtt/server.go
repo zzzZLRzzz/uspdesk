@@ -21,6 +21,7 @@ import (
 	"github.com/mochi-mqtt/server/v2/listeners"
 	"github.com/mochi-mqtt/server/v2/packets"
 
+	"uspdesk/internal/entity"
 	"uspdesk/internal/transport"
 )
 
@@ -48,8 +49,9 @@ var (
 
 // Config holds the embedded MQTT v5 broker settings.
 type Config struct {
-	Listen    string
-	KeepAlive time.Duration
+	Listen        string
+	KeepAlive     time.Duration
+	SessionPolicy entity.SessionPolicy
 }
 
 // ControllerTopic is the fixed topic Agents publish Records to.
@@ -78,6 +80,7 @@ type Server struct {
 	ln               net.Listener
 	cm               *autopaho.ConnectionManager
 	keepAliveSeconds uint16
+	sessionPolicy    entity.SessionPolicy
 
 	publishCh chan publishRequest
 	closed    atomic.Bool
@@ -96,6 +99,9 @@ func New(cfg Config, handler transport.Handler, log *slog.Logger) (*Server, erro
 	}
 	if cfg.KeepAlive <= 0 {
 		cfg.KeepAlive = 30 * time.Second
+	}
+	if cfg.SessionPolicy == "" {
+		cfg.SessionPolicy = entity.SessionPolicyReplace
 	}
 	keepAliveSeconds := uint16(cfg.KeepAlive / time.Second)
 	if keepAliveSeconds == 0 {
@@ -117,6 +123,7 @@ func New(cfg Config, handler transport.Handler, log *slog.Logger) (*Server, erro
 		ln:               ln,
 		publishCh:        make(chan publishRequest, publishQueueSize),
 		keepAliveSeconds: keepAliveSeconds,
+		sessionPolicy:    cfg.SessionPolicy,
 	}
 
 	caps := broker.NewDefaultServerCapabilities()
@@ -200,14 +207,14 @@ func (s *Server) Send(topic string, payload []byte) error {
 }
 
 // Evict disconnects the MQTT client with the given client ID.
-func (s *Server) Evict(clientID string, reason transport.CloseReason, detail string) {
+func (s *Server) Evict(clientID string, reason entity.CloseReason, detail string) {
 	go func() {
 		cl, ok := s.broker.Clients.Get(clientID)
 		if !ok {
 			return
 		}
 		code := packets.CodeSuccess
-		if reason == transport.ClosePolicyViolation {
+		if reason == entity.ClosePolicyViolation {
 			code = packets.ErrAdministrativeAction
 		}
 		s.log.Info("evicting mqtt client", "client_id", clientID, "reason", detail)

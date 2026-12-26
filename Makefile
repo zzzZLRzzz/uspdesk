@@ -27,11 +27,11 @@ vet:
 
 linux: web/dist/index.html
 	mkdir -p dist
-	go build -trimpath -ldflags "$(LDFLAGS)" -o dist/uspdesk-linux .
+	go build -trimpath -ldflags "$(LDFLAGS)" -o dist/uspdesk-linux ./cmd/uspdesk
 
 windows: web/dist/index.html
 	mkdir -p dist
-	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/uspdesk.exe .
+	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/uspdesk.exe ./cmd/uspdesk
 
 build: test linux windows
 
@@ -39,7 +39,7 @@ smoke: linux
 	USPDESK_BIN="$(CURDIR)/dist/uspdesk-linux" go test -tags smoke ./internal/app -run TestSmoke -v -count=1
 
 run: web/dist/index.html
-	go run .
+	go run ./cmd/uspdesk
 
 clean:
 	rm -rf dist web/dist web/tsconfig.tsbuildinfo

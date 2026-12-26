@@ -1,4 +1,4 @@
-package api_test
+package restapi_test
 
 import (
 	"bytes"
@@ -13,36 +13,86 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"uspdesk/internal/api"
 	"uspdesk/internal/config"
-	"uspdesk/internal/controller"
-	"uspdesk/internal/endpointid"
+	"uspdesk/internal/controller/restapi"
+	"uspdesk/internal/entity"
+	"uspdesk/internal/repo/logfile"
+	"uspdesk/internal/repo/memory"
+	"uspdesk/internal/repo/persistent/file"
+	"uspdesk/internal/transport"
+	"uspdesk/internal/usecase/settings"
+	"uspdesk/internal/usecase/system"
+	"uspdesk/internal/usecase/usp"
 )
+
+func saveControllerID(t *testing.T, dir, endpointID string) {
+	t.Helper()
+	store := file.NewConfigStore(dir)
+	cfg, err := store.LoadOrCreate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Controller.EndpointID = endpointID
+	if err := store.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func loadControllerID(t *testing.T, dir string) string {
+	t.Helper()
+	cfg, err := file.NewConfigStore(dir).LoadOrCreate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg.Controller.EndpointID
+}
 
 func newTestAPI(t *testing.T, dir, endpointID string) *httptest.Server {
 	t.Helper()
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	ctrl := controller.New(endpointID, controller.Options{Logger: log})
-	webFS := fstest.MapFS{
-		"index.html": &fstest.MapFile{Data: []byte("<!doctype html><title>uspdesk-test</title>")},
+	store := file.NewConfigStore(dir)
+	cfg, err := store.LoadOrCreate()
+	if err != nil {
+		t.Fatal(err)
 	}
-	srv, err := api.New(api.Options{
-		Controller:   ctrl,
-		WebFS:        webFS,
-		DataDir:      dir,
-		ConfigPath:   config.Path(dir),
-		IdentityPath: endpointid.Path(dir),
-		UIAddr:       "127.0.0.1:12345",
-		Version:      "test",
-		Transports: []api.TransportStatus{{
-			Type: "ws", Enabled: true, Listening: true,
+	if endpointID != "" && cfg.Controller.EndpointID != endpointID {
+		cfg.Controller.EndpointID = endpointID
+		if err := store.Save(cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	registry := transport.NewRegistry()
+	uspSvc := usp.New(cfg.Controller.EndpointID, usp.Options{
+		Logger:     log,
+		Sessions:   memory.NewSessionStore(),
+		History:    memory.NewHistoryStore(),
+		Transports: registry,
+	})
+	settingsSvc := settings.New(store)
+	systemSvc := system.New(system.Options{
+		Version:          "test",
+		EndpointID:       cfg.Controller.EndpointID,
+		UIAddr:           "127.0.0.1:12345",
+		MockAgentEnabled: true,
+		DataDir:          dir,
+		ConfigPath:       store.Path(),
+		Transports: []entity.TransportStatus{{
+			Type: entity.ConnTypeWS, Enabled: true, Listening: true,
 			Listen: "0.0.0.0:8090", Path: "/usp",
-			Endpoints: []api.TransportEndpoint{
+			Endpoints: []entity.TransportEndpoint{
 				{Scope: "loopback", URL: "ws://127.0.0.1:8090/usp"},
 				{Scope: "lan", URL: "ws://192.0.2.10:8090/usp"},
 			},
 		}},
-		MockAgentEnabled: true,
+	}, logfile.New(filepath.Join(dir, "logs", "uspdesk.log")))
+	webFS := fstest.MapFS{
+		"index.html": &fstest.MapFile{Data: []byte("<!doctype html><title>uspdesk-test</title>")},
+	}
+	srv, err := restapi.New(restapi.Options{
+		Devices:  uspSvc,
+		Settings: settingsSvc,
+		System:   systemSvc,
+		WebFS:    webFS,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -55,9 +105,7 @@ func newTestAPI(t *testing.T, dir, endpointID string) *httptest.Server {
 func TestStatusAndIdentityEditing(t *testing.T) {
 	dir := t.TempDir()
 	endpointID := "self::test-controller"
-	if err := endpointid.Save(dir, endpointID); err != nil {
-		t.Fatal(err)
-	}
+	saveControllerID(t, dir, endpointID)
 	ts := newTestAPI(t, dir, endpointID)
 	client := ts.Client()
 
@@ -135,15 +183,15 @@ func TestStatusAndIdentityEditing(t *testing.T) {
 	if code, body := put("bad id"); code != http.StatusBadRequest || !strings.Contains(body, "format") {
 		t.Fatalf("invalid identity: code=%d body=%s", code, body)
 	}
-	if got, _ := endpointid.Load(dir); got != endpointID {
-		t.Fatalf("identity.json changed after rejected edit: %q", got)
+	if got := loadControllerID(t, dir); got != endpointID {
+		t.Fatalf("config.yaml identity changed after rejected edit: %q", got)
 	}
 	code, putBody := put("self::edited-controller")
 	if code != http.StatusOK || !strings.Contains(putBody, `"restart_required":true`) {
 		t.Fatalf("valid identity edit failed: code=%d body=%s", code, putBody)
 	}
-	if got, _ := endpointid.Load(dir); got != "self::edited-controller" {
-		t.Fatalf("identity.json not updated, got %q", got)
+	if got := loadControllerID(t, dir); got != "self::edited-controller" {
+		t.Fatalf("config.yaml identity not updated, got %q", got)
 	}
 	// GET identity returns the saved value from disk.
 	resp, err = client.Get(ts.URL + "/api/identity")
@@ -159,10 +207,8 @@ func TestStatusAndIdentityEditing(t *testing.T) {
 
 func TestConfigEditingWS(t *testing.T) {
 	dir := t.TempDir()
-	if err := endpointid.Save(dir, "self::test-controller"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := config.LoadOrCreate(dir); err != nil {
+	saveControllerID(t, dir, "self::test-controller")
+	if _, err := file.NewConfigStore(dir).LoadOrCreate(); err != nil {
 		t.Fatal(err)
 	}
 	ts := newTestAPI(t, dir, "self::test-controller")
@@ -205,7 +251,7 @@ func TestConfigEditingWS(t *testing.T) {
 	if code != http.StatusBadRequest || !strings.Contains(body, "listen") {
 		t.Fatalf("invalid ws listen should be 400: code=%d body=%s", code, body)
 	}
-	if saved, _ := config.LoadOrCreate(dir); saved.Server.Transports.WS.Listen != "0.0.0.0:8090" {
+	if saved, _ := file.NewConfigStore(dir).LoadOrCreate(); saved.Server.Transports.WS.Listen != "0.0.0.0:8090" {
 		t.Fatalf("config.yaml changed after rejected update: %+v", saved.Server.Transports.WS)
 	}
 
@@ -221,7 +267,7 @@ func TestConfigEditingWS(t *testing.T) {
 	if code != http.StatusOK || !strings.Contains(body, `"restart_required":true`) || !strings.Contains(body, "0.0.0.0:19090") {
 		t.Fatalf("valid ws update failed: code=%d body=%s", code, body)
 	}
-	saved, err := config.LoadOrCreate(dir)
+	saved, err := file.NewConfigStore(dir).LoadOrCreate()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,10 +284,8 @@ func TestConfigEditingWS(t *testing.T) {
 
 func TestConfigEditingMQTT(t *testing.T) {
 	dir := t.TempDir()
-	if err := endpointid.Save(dir, "self::test-controller"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := config.LoadOrCreate(dir); err != nil {
+	saveControllerID(t, dir, "self::test-controller")
+	if _, err := file.NewConfigStore(dir).LoadOrCreate(); err != nil {
 		t.Fatal(err)
 	}
 	ts := newTestAPI(t, dir, "self::test-controller")
@@ -287,7 +331,7 @@ func TestConfigEditingMQTT(t *testing.T) {
 			t.Fatalf("invalid mqtt config accepted: code=%d body=%s req=%s", code, body, bad)
 		}
 	}
-	if saved, _ := config.LoadOrCreate(dir); saved.Server.Transports.MQTT.Listen != "0.0.0.0:1883" {
+	if saved, _ := file.NewConfigStore(dir).LoadOrCreate(); saved.Server.Transports.MQTT.Listen != "0.0.0.0:1883" {
 		t.Fatalf("config.yaml changed after rejected update: %+v", saved.Server.Transports.MQTT)
 	}
 
@@ -303,7 +347,7 @@ func TestConfigEditingMQTT(t *testing.T) {
 	if code != http.StatusOK || !strings.Contains(body, `"restart_required":true`) || !strings.Contains(body, "0.0.0.0:18830") {
 		t.Fatalf("valid mqtt update failed: code=%d body=%s", code, body)
 	}
-	saved, err := config.LoadOrCreate(dir)
+	saved, err := file.NewConfigStore(dir).LoadOrCreate()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,9 +363,7 @@ func TestConfigEditingMQTT(t *testing.T) {
 
 func TestLogsTail(t *testing.T) {
 	dir := t.TempDir()
-	if err := endpointid.Save(dir, "self::test-controller"); err != nil {
-		t.Fatal(err)
-	}
+	saveControllerID(t, dir, "self::test-controller")
 	ts := newTestAPI(t, dir, "self::test-controller")
 	client := ts.Client()
 

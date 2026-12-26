@@ -5,10 +5,9 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"path/filepath"
-	"runtime"
 
 	"uspdesk/internal/app"
+	"uspdesk/internal/platform"
 )
 
 var version = "0.1.0"
@@ -26,7 +25,7 @@ func main() {
 	}
 	dataDir := *dataDirFlag
 	if dataDir == "" {
-		dataDir = defaultDataDir()
+		dataDir = platform.DefaultDataDir()
 	}
 	if err := app.Run(context.Background(), app.RunOptions{
 		DataDir:   dataDir,
@@ -37,19 +36,4 @@ func main() {
 		fmt.Fprintln(os.Stderr, "uspdesk:", err)
 		os.Exit(1)
 	}
-}
-
-func defaultDataDir() string {
-	if runtime.GOOS == "windows" {
-		if d := os.Getenv("LOCALAPPDATA"); d != "" {
-			return filepath.Join(d, "uspdesk")
-		}
-	}
-	if d, err := os.UserConfigDir(); err == nil && d != "" {
-		return filepath.Join(d, "uspdesk")
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		return filepath.Join(home, ".uspdesk")
-	}
-	return "uspdesk-data"
 }

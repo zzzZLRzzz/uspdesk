@@ -4,36 +4,42 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 
-	"gopkg.in/yaml.v3"
+	"uspdesk/internal/entity"
 )
+
+type Config struct {
+	Server     ServerConfig     `yaml:"server" json:"server"`
+	Controller ControllerConfig `yaml:"controller" json:"controller"`
+	Log        LogConfig        `yaml:"log" json:"log"`
+	MockAgent  MockAgentConfig  `yaml:"mock_agent" json:"mock_agent"`
+	Protocol   ProtocolConfig   `yaml:"protocol" json:"protocol"`
+}
 
 // WSTransportConfig holds settings for the plaintext WebSocket transport.
 type WSTransportConfig struct {
-	Enabled             bool   `yaml:"enabled" json:"enabled"`
-	Listen              string `yaml:"listen" json:"listen"`
-	Path                string `yaml:"path" json:"path"`
-	PingIntervalSeconds int    `yaml:"ping_interval_seconds" json:"ping_interval_seconds"`
-	PongTimeoutSeconds  int    `yaml:"pong_timeout_seconds" json:"pong_timeout_seconds"`
-	SingleSessionPolicy string `yaml:"single_session_policy" json:"single_session_policy"`
+	Enabled             bool                 `yaml:"enabled" json:"enabled"`
+	Listen              string               `yaml:"listen" json:"listen"`
+	Path                string               `yaml:"path" json:"path"`
+	PingIntervalSeconds int                  `yaml:"ping_interval_seconds" json:"ping_interval_seconds"`
+	PongTimeoutSeconds  int                  `yaml:"pong_timeout_seconds" json:"pong_timeout_seconds"`
+	SingleSessionPolicy entity.SessionPolicy `yaml:"single_session_policy" json:"single_session_policy"`
 }
 
 // WSSTransportConfig is reserved for a future TLS WebSocket transport.
 type WSSTransportConfig struct {
-	Enabled             bool   `yaml:"enabled" json:"enabled"`
-	Listen              string `yaml:"listen" json:"listen"`
-	Path                string `yaml:"path" json:"path"`
-	PingIntervalSeconds int    `yaml:"ping_interval_seconds" json:"ping_interval_seconds"`
-	PongTimeoutSeconds  int    `yaml:"pong_timeout_seconds" json:"pong_timeout_seconds"`
-	SingleSessionPolicy string `yaml:"single_session_policy" json:"single_session_policy"`
-	CertFile            string `yaml:"cert_file" json:"cert_file"`
-	KeyFile             string `yaml:"key_file" json:"key_file"`
-	ClientCAFile        string `yaml:"client_ca_file" json:"client_ca_file"`
-	RequireClientCert   bool   `yaml:"require_client_cert" json:"require_client_cert"`
+	Enabled             bool                 `yaml:"enabled" json:"enabled"`
+	Listen              string               `yaml:"listen" json:"listen"`
+	Path                string               `yaml:"path" json:"path"`
+	PingIntervalSeconds int                  `yaml:"ping_interval_seconds" json:"ping_interval_seconds"`
+	PongTimeoutSeconds  int                  `yaml:"pong_timeout_seconds" json:"pong_timeout_seconds"`
+	SingleSessionPolicy entity.SessionPolicy `yaml:"single_session_policy" json:"single_session_policy"`
+	CertFile            string               `yaml:"cert_file" json:"cert_file"`
+	KeyFile             string               `yaml:"key_file" json:"key_file"`
+	ClientCAFile        string               `yaml:"client_ca_file" json:"client_ca_file"`
+	RequireClientCert   bool                 `yaml:"require_client_cert" json:"require_client_cert"`
 }
 
 // MQTTTransportConfig holds settings for the built-in MQTT 5 broker transport.
@@ -77,11 +83,8 @@ type ProtocolConfig struct {
 	Integrity bool `yaml:"integrity" json:"integrity"`
 }
 
-type Config struct {
-	Server    ServerConfig    `yaml:"server" json:"server"`
-	Log       LogConfig       `yaml:"log" json:"log"`
-	MockAgent MockAgentConfig `yaml:"mock_agent" json:"mock_agent"`
-	Protocol  ProtocolConfig  `yaml:"protocol" json:"protocol"`
+type ControllerConfig struct {
+	EndpointID string `yaml:"endpoint_id" json:"endpoint_id"`
 }
 
 func Default() Config {
@@ -93,7 +96,7 @@ func Default() Config {
 		Path:                "/usp",
 		PingIntervalSeconds: 20,
 		PongTimeoutSeconds:  60,
-		SingleSessionPolicy: "replace",
+		SingleSessionPolicy: entity.SessionPolicyReplace,
 	}
 	c.Server.Transports.WSS = WSSTransportConfig{
 		Enabled:             false,
@@ -101,7 +104,7 @@ func Default() Config {
 		Path:                "/usp",
 		PingIntervalSeconds: 20,
 		PongTimeoutSeconds:  60,
-		SingleSessionPolicy: "replace",
+		SingleSessionPolicy: entity.SessionPolicyReplace,
 	}
 	c.Server.Transports.MQTT = MQTTTransportConfig{
 		Enabled:          true,
@@ -121,50 +124,6 @@ func Default() Config {
 	return c
 }
 
-func Path(dataDir string) string {
-	return filepath.Join(dataDir, "config.yaml")
-}
-
-// LoadOrCreate loads config.yaml from dataDir, creating it with defaults when
-// absent.
-func LoadOrCreate(dataDir string) (Config, error) {
-	path := Path(dataDir)
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		cfg := Default()
-		if err := cfg.Save(dataDir); err != nil {
-			return Config{}, err
-		}
-		return cfg, nil
-	}
-	if err != nil {
-		return Config{}, fmt.Errorf("read config: %w", err)
-	}
-	cfg := Default()
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		return Config{}, fmt.Errorf("parse %s: %w", path, err)
-	}
-	if err := cfg.Validate(); err != nil {
-		return Config{}, fmt.Errorf("invalid config %s: %w", path, err)
-	}
-	return cfg, nil
-}
-
-func (c Config) Save(dataDir string) error {
-	if err := c.Validate(); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dataDir, 0o755); err != nil {
-		return err
-	}
-	body, err := yaml.Marshal(c)
-	if err != nil {
-		return err
-	}
-	content := "# uspdesk configuration\n# Changes take effect after restarting uspdesk.\n" + string(body)
-	return os.WriteFile(Path(dataDir), []byte(content), 0o600)
-}
-
 func validateListen(field, addr string) error {
 	if strings.TrimSpace(addr) == "" {
 		return fmt.Errorf("%s must not be empty", field)
@@ -180,7 +139,7 @@ func validateListen(field, addr string) error {
 	return nil
 }
 
-func validateWebSocketTransport(field, listen, path string, pingSec, pongSec int, policy string) error {
+func validateWebSocketTransport(field, listen, path string, pingSec, pongSec int, policy entity.SessionPolicy) error {
 	if err := validateListen(field+".listen", listen); err != nil {
 		return err
 	}
@@ -194,7 +153,7 @@ func validateWebSocketTransport(field, listen, path string, pingSec, pongSec int
 		return fmt.Errorf("%s.pong_timeout_seconds must be greater than 0", field)
 	}
 	switch policy {
-	case "replace", "reject":
+	case entity.SessionPolicyReplace, entity.SessionPolicyReject:
 	default:
 		return fmt.Errorf("%s.single_session_policy must be replace or reject", field)
 	}
@@ -234,6 +193,11 @@ func (c Config) Validate() error {
 	if c.Protocol.Integrity {
 		return errors.New("protocol.integrity is reserved and not implemented yet")
 	}
+	if c.Controller.EndpointID != "" {
+		if err := entity.ValidateEndpointID(c.Controller.EndpointID); err != nil {
+			return fmt.Errorf("controller.endpoint_id: %w", err)
+		}
+	}
 
 	switch strings.ToLower(c.Log.Level) {
 	case "debug", "info", "warn", "error":
@@ -255,6 +219,9 @@ func (c Config) Validate() error {
 		}
 		if strings.TrimSpace(c.MockAgent.EndpointID) == "" {
 			return errors.New("mock_agent.endpoint_id must not be empty")
+		}
+		if err := entity.ValidateEndpointID(c.MockAgent.EndpointID); err != nil {
+			return fmt.Errorf("mock_agent.endpoint_id: %w", err)
 		}
 	}
 	return nil
