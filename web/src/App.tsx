@@ -10,7 +10,7 @@ type Op =
   | 'delete'
   | 'operate';
 
-type View = 'device' | 'trace' | 'logs' | 'history' | 'settings';
+type View = 'device' | 'trace' | 'logs' | 'history' | 'templates' | 'settings';
 
 const OPS: { value: Op; label: string }[] = [
   { value: 'get', label: 'Get' },
@@ -231,6 +231,15 @@ interface AppConfig {
   protocol: { integrity: boolean };
 }
 
+interface RequestTemplate {
+  id: string;
+  name: string;
+  op: Op;
+  args: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
 interface Msg {
   kind: 'ok' | 'error';
   text: string;
@@ -335,6 +344,24 @@ export default function App() {
   const [mqttForm, setMqttForm] = useState<MQTTConfig | null>(null);
   const [mqttMsg, setMqttMsg] = useState<Msg | null>(null);
   const [savingMQTT, setSavingMQTT] = useState(false);
+  const [requestTemplates, setRequestTemplates] = useState<RequestTemplate[]>([]);
+  const [tplName, setTplName] = useState('');
+  const [tplOp, setTplOp] = useState<Op>('get');
+  const [tplArgs, setTplArgs] = useState(templateFor('get'));
+  const [editingTplId, setEditingTplId] = useState<string | null>(null);
+  const [tplEditorOpen, setTplEditorOpen] = useState(false);
+  const [tplTypeFilter, setTplTypeFilter] = useState<'all' | Op>('all');
+  const [deletingTpl, setDeletingTpl] = useState<RequestTemplate | null>(null);
+  const [deletingTplBusy, setDeletingTplBusy] = useState(false);
+  const [tplMsg, setTplMsg] = useState<Msg | null>(null);
+  const [savingTpl, setSavingTpl] = useState(false);
+  const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
+  const [saveTplStep, setSaveTplStep] = useState(false);
+  const [saveTplName, setSaveTplName] = useState('');
+  const [saveTplMsg, setSaveTplMsg] = useState<Msg | null>(null);
+  const [savingSendTpl, setSavingSendTpl] = useState(false);
+  const [templateNotice, setTemplateNotice] = useState('');
+  const templateMenuRef = useRef<HTMLDivElement | null>(null);
   const selectedKeyRef = useRef<string | null>(null);
   const templateKeyRef = useRef<string>('');
   const argsDraftRef = useRef<Partial<Record<Op, string>>>({});
@@ -397,6 +424,57 @@ export default function App() {
     }
   }, []);
 
+  const refreshTemplates = useCallback(async () => {
+    try {
+      const data = await api<{ templates: RequestTemplate[] }>('/api/request-templates');
+      setRequestTemplates(data.templates || []);
+    } catch {
+      // ignore transient refresh errors
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshStatus();
+    void refreshDevices();
+    void refreshHistory();
+    void refreshTemplates();
+    const timer = window.setInterval(() => {
+      void refreshDevices();
+      void refreshHistory();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [refreshDevices, refreshHistory, refreshStatus, refreshTemplates]);
+
+  useEffect(() => {
+    if (!templateMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (templateMenuRef.current && !templateMenuRef.current.contains(e.target as Node)) {
+        setTemplateMenuOpen(false);
+        setSaveTplStep(false);
+        setSaveTplMsg(null);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [templateMenuOpen]);
+
+  useEffect(() => {
+    if (!templateNotice) return;
+    const timer = window.setTimeout(() => setTemplateNotice(''), 2500);
+    return () => window.clearTimeout(timer);
+  }, [templateNotice]);
+
+  useEffect(() => {
+    if (!tplEditorOpen && !deletingTpl) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (tplEditorOpen) setTplEditorOpen(false);
+      if (deletingTpl && !deletingTplBusy) setDeletingTpl(null);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [tplEditorOpen, deletingTpl, deletingTplBusy]);
+
   useEffect(() => {
     void refreshStatus();
     void refreshDevices();
@@ -421,6 +499,12 @@ export default function App() {
     const timer = window.setInterval(() => void refreshLogs(), 2000);
     return () => window.clearInterval(timer);
   }, [view, refreshLogs]);
+
+  useEffect(() => {
+    if (view !== 'templates') return;
+    setTplMsg(null);
+    void refreshTemplates();
+  }, [view, refreshTemplates]);
 
   useEffect(() => {
     if (view !== 'settings') return;
@@ -559,6 +643,135 @@ export default function App() {
     }
   };
 
+  const applyRequestTemplate = (id: string) => {
+    const tpl = requestTemplates.find((t) => t.id === id);
+    if (!tpl) return;
+    setOp(tpl.op);
+    argsDraftRef.current[tpl.op] = tpl.args;
+    setArgsText(tpl.args);
+    setFormError(null);
+  };
+
+  const resetTemplateEditor = () => {
+    setEditingTplId(null);
+    setTplName('');
+    setTplOp('get');
+    setTplArgs(templateFor('get'));
+  };
+
+  const closeTemplateEditor = () => {
+    setTplEditorOpen(false);
+    resetTemplateEditor();
+  };
+
+  const openNewTemplateEditor = () => {
+    resetTemplateEditor();
+    setTplMsg(null);
+    setTplEditorOpen(true);
+  };
+
+  const editRequestTemplate = (tpl: RequestTemplate) => {
+    setEditingTplId(tpl.id);
+    setTplName(tpl.name);
+    setTplOp(tpl.op);
+    setTplArgs(tpl.args);
+    setTplMsg(null);
+    setTplEditorOpen(true);
+  };
+
+  const changeTemplateOp = (next: Op) => {
+    setTplOp(next);
+    if (!editingTplId) setTplArgs(templateFor(next));
+  };
+
+  const saveTemplateEditor = async () => {
+    setSavingTpl(true);
+    setTplMsg(null);
+    try {
+      const payload = JSON.stringify({ name: tplName, op: tplOp, args: tplArgs });
+      const updated = Boolean(editingTplId);
+      if (editingTplId) {
+        await api<{ template: RequestTemplate }>(`/api/request-templates/${encodeURIComponent(editingTplId)}`, {
+          method: 'PUT',
+          body: payload,
+        });
+      } else {
+        await api<{ template: RequestTemplate }>('/api/request-templates', {
+          method: 'POST',
+          body: payload,
+        });
+      }
+      await refreshTemplates();
+      closeTemplateEditor();
+      setTplMsg({ kind: 'ok', text: updated ? 'Template updated.' : 'Template saved.' });
+    } catch (e) {
+      setTplMsg({ kind: 'error', text: (e as Error).message });
+    } finally {
+      setSavingTpl(false);
+    }
+  };
+
+  const deleteRequestTemplate = async (tpl: RequestTemplate) => {
+    setDeletingTplBusy(true);
+    setTplMsg(null);
+    try {
+      await api<{ ok: boolean }>(`/api/request-templates/${encodeURIComponent(tpl.id)}`, { method: 'DELETE' });
+      await refreshTemplates();
+      if (editingTplId === tpl.id) closeTemplateEditor();
+      setDeletingTpl(null);
+      setTplMsg({ kind: 'ok', text: 'Template deleted.' });
+    } catch (e) {
+      setDeletingTpl(null);
+      setTplMsg({ kind: 'error', text: (e as Error).message });
+    } finally {
+      setDeletingTplBusy(false);
+    }
+  };
+
+  const closeSendTemplateMenu = () => {
+    setTemplateMenuOpen(false);
+    setSaveTplStep(false);
+    setSaveTplMsg(null);
+  };
+
+  const saveCurrentToTemplate = async () => {
+    const name = saveTplName.trim();
+    if (!name) {
+      setSaveTplMsg({ kind: 'error', text: 'Template name must not be empty.' });
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(argsText);
+    } catch (e) {
+      setSaveTplMsg({ kind: 'error', text: `Arguments must be valid JSON: ${(e as Error).message}` });
+      return;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      setSaveTplMsg({ kind: 'error', text: 'Arguments must be a JSON object.' });
+      return;
+    }
+    setSavingSendTpl(true);
+    setSaveTplMsg(null);
+    try {
+      const r = await api<{ template: RequestTemplate }>('/api/request-templates', {
+        method: 'POST',
+        body: JSON.stringify({ name, op, args: argsText }),
+      });
+      setRequestTemplates((prev) => [...prev, r.template]);
+      closeSendTemplateMenu();
+      setTemplateNotice(`Saved template "${r.template.name}"`);
+    } catch (e) {
+      setSaveTplMsg({ kind: 'error', text: (e as Error).message });
+    } finally {
+      setSavingSendTpl(false);
+    }
+  };
+
+  const templatesForOp = requestTemplates.filter((t) => t.op === op);
+  const templateOpOptions = OPS.filter((o) => o.value !== 'get_supported_protocol');
+  const filteredTemplates =
+    tplTypeFilter === 'all' ? requestTemplates : requestTemplates.filter((t) => t.op === tplTypeFilter);
   const onlineCount = devices.filter((d) => d.mtp_conn_status).length;
   const wsTransport = (status?.transports || []).find((t) => t.type === 'ws') ?? null;
   const mqttTransport = (status?.transports || []).find((t) => t.type === 'mqtt') ?? null;
@@ -574,6 +787,7 @@ export default function App() {
   const navItems: { key: View; label: string; meta?: string }[] = [
     { key: 'device', label: 'Device Debug', meta: `${onlineCount}/${devices.length}` },
     { key: 'history', label: 'Requests', meta: history.length ? String(history.length) : undefined },
+    { key: 'templates', label: 'Request Templates', meta: requestTemplates.length ? String(requestTemplates.length) : undefined },
     { key: 'trace', label: 'Records', meta: trace.length ? String(trace.length) : undefined },
     { key: 'logs', label: 'Logs' },
     { key: 'settings', label: 'Settings' },
@@ -847,15 +1061,39 @@ export default function App() {
                   </div>
                   <div className="args-head">
                     <label htmlFor="args">Request arguments (JSON)</label>
-                    <button
-                      className="btn ghost small"
-                      onClick={() => {
-                        delete argsDraftRef.current[op];
-                        setArgsText(templateFor(op, selectedVersion));
-                      }}
-                    >
-                      Reset template
-                    </button>
+                    {op !== 'get_supported_protocol' && (
+                      <div className="args-head-actions">
+                        <button
+                          className="btn ghost small"
+                          onClick={() => {
+                            delete argsDraftRef.current[op];
+                            setArgsText(templateFor(op, selectedVersion));
+                          }}
+                        >
+                          Reset template
+                        </button>
+                        <select
+                          className="template-picker"
+                          value=""
+                          disabled={templatesForOp.length === 0}
+                          title="Load a saved Request Template"
+                          aria-label="Select Request Template"
+                          onChange={(e) => {
+                            applyRequestTemplate(e.target.value);
+                            e.target.value = '';
+                          }}
+                        >
+                          <option value="">
+                            {templatesForOp.length === 0 ? 'No saved templates' : 'Select template...'}
+                          </option>
+                          {templatesForOp.map((tpl) => (
+                            <option key={tpl.id} value={tpl.id}>
+                              {tpl.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
                   </div>
                   <textarea
                     id="args"
@@ -871,14 +1109,99 @@ export default function App() {
                       <code>{selected.endpoint_id}</code>
                     </span>
                     <div className="send-actions">
+                      {templateNotice && <span className="form-ok">{templateNotice}</span>}
                       {formError && <span className="form-error">{formError}</span>}
-                      <button
-                        className="btn primary"
-                        disabled={sending || !selected.long_conn_status || !selected.mtp_conn_status}
-                        onClick={() => void send()}
-                      >
-                        {sending ? 'Waiting for response...' : `Send ${op}`}
-                      </button>
+                      <div className="send-more-wrap" ref={templateMenuRef}>
+                        <button
+                          className="btn primary"
+                          disabled={sending || !selected.long_conn_status || !selected.mtp_conn_status}
+                          onClick={() => void send()}
+                        >
+                          {sending ? 'Waiting for response...' : 'Send'}
+                        </button>
+                        {op !== 'get_supported_protocol' && (
+                          <>
+                        <button
+                          className="btn primary send-more-btn"
+                          aria-label="More send actions"
+                          aria-haspopup="menu"
+                          aria-expanded={templateMenuOpen}
+                          title="More actions"
+                          onClick={() => {
+                            if (templateMenuOpen) {
+                              closeSendTemplateMenu();
+                            } else {
+                              setTemplateMenuOpen(true);
+                            }
+                          }}
+                        >
+                          <svg
+                            viewBox="0 0 24 24"
+                            width="16"
+                            height="16"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                          >
+                            <line x1="12" y1="5" x2="12" y2="19" />
+                            <polyline points="19 12 12 19 5 12" />
+                          </svg>
+                        </button>
+                        {templateMenuOpen && (
+                          <div className="send-more-menu" role="menu">
+                            {!saveTplStep ? (
+                              <button
+                                className="send-menu-item"
+                                role="menuitem"
+                                onClick={() => {
+                                  setSaveTplName(`${op} template`);
+                                  setSaveTplMsg(null);
+                                  setSaveTplStep(true);
+                                }}
+                              >
+                                Save to Request Template
+                              </button>
+                            ) : (
+                              <div className="save-template-form">
+                                <label htmlFor="save-tpl-name">Template name</label>
+                                <input
+                                  id="save-tpl-name"
+                                  className="text-input mono"
+                                  autoFocus
+                                  value={saveTplName}
+                                  onChange={(e) => setSaveTplName(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') void saveCurrentToTemplate();
+                                    if (e.key === 'Escape') closeSendTemplateMenu();
+                                  }}
+                                  placeholder="My request template"
+                                  spellCheck={false}
+                                />
+                                {saveTplMsg && (
+                                  <div className={`inline-msg ${saveTplMsg.kind}`}>{saveTplMsg.text}</div>
+                                )}
+                                <div className="save-template-actions">
+                                  <button className="btn ghost small" onClick={closeSendTemplateMenu}>
+                                    Cancel
+                                  </button>
+                                  <button
+                                    className="btn primary small"
+                                    disabled={savingSendTpl || !saveTplName.trim()}
+                                    onClick={() => void saveCurrentToTemplate()}
+                                  >
+                                    {savingSendTpl ? 'Saving...' : 'Save'}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                          </>
+                        )}
+                      </div>
                     </div>
                   </div>
                 </section>
@@ -1133,6 +1456,209 @@ export default function App() {
                 </div>
               )}
             </section>
+          )}
+
+          {view === 'templates' && (
+            <div className="workspace templates-page">
+              {!tplEditorOpen && tplMsg && <div className={`inline-msg ${tplMsg.kind}`}>{tplMsg.text}</div>}
+
+              <section className="card page-card">
+                <div className="card-head">
+                  <div>
+                    <h3>Request Templates</h3>
+                    <span className="muted-note">
+                      Saved request operations and argument JSON in <code>request_templates.json</code>; load them from
+                      Device Debug
+                    </span>
+                  </div>
+                  <div className="head-actions">
+                    <div className="segmented" role="tablist" aria-label="Filter templates by type">
+                      <button
+                        className={tplTypeFilter === 'all' ? 'active' : ''}
+                        onClick={() => setTplTypeFilter('all')}
+                      >
+                        All({requestTemplates.length})
+                      </button>
+                      {templateOpOptions.map((o) => (
+                        <button
+                          key={o.value}
+                          className={tplTypeFilter === o.value ? 'active' : ''}
+                          onClick={() => setTplTypeFilter(o.value)}
+                        >
+                          {o.label}({requestTemplates.filter((t) => t.op === o.value).length})
+                        </button>
+                      ))}
+                    </div>
+                    <button className="btn ghost small" onClick={() => void refreshTemplates()}>
+                      Refresh
+                    </button>
+                    <button className="btn primary small" onClick={openNewTemplateEditor}>
+                      + Add
+                    </button>
+                  </div>
+                </div>
+                {filteredTemplates.length === 0 ? (
+                  <div className="empty-inline">
+                    {requestTemplates.length === 0 ? 'No request templates yet.' : 'No templates of this type.'}
+                  </div>
+                ) : (
+                  <div className="table-wrap">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>Template Name</th>
+                          <th>Type</th>
+                          <th className="num">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredTemplates.map((tpl) => (
+                          <tr key={tpl.id}>
+                            <td>{tpl.name}</td>
+                            <td>
+                              <code className="template-op">
+                                {OPS.find((o) => o.value === tpl.op)?.label ?? tpl.op}
+                              </code>
+                            </td>
+                            <td>
+                              <div className="template-item-actions">
+                                <button className="btn ghost small" onClick={() => editRequestTemplate(tpl)}>
+                                  Edit
+                                </button>
+                                <button className="btn ghost small danger" onClick={() => setDeletingTpl(tpl)}>
+                                  Delete
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+
+              {tplEditorOpen && (
+                <div
+                  className="modal-backdrop"
+                  onMouseDown={(e) => {
+                    if (e.target === e.currentTarget && !savingTpl) closeTemplateEditor();
+                  }}
+                >
+                  <div className="modal-card" role="dialog" aria-modal="true" aria-label="Request Template">
+                    <div className="modal-head">
+                      <h3>{editingTplId ? 'Edit Request Template' : 'New Request Template'}</h3>
+                      <button
+                        className="btn ghost small"
+                        aria-label="Close"
+                        onClick={closeTemplateEditor}
+                        disabled={savingTpl}
+                      >
+                        ✕
+                      </button>
+                    </div>
+                    <div className="template-editor-grid">
+                      <label className="field">
+                        <span>Template name</span>
+                        <input
+                          className="text-input"
+                          autoFocus
+                          value={tplName}
+                          onChange={(e) => setTplName(e.target.value)}
+                          placeholder="e.g. Read WiFi radio channels"
+                          spellCheck={false}
+                        />
+                      </label>
+                      <label className="field">
+                        <span>Request type (op)</span>
+                        <select
+                          className="text-input"
+                          value={tplOp}
+                          onChange={(e) => changeTemplateOp(e.target.value as Op)}
+                        >
+                          {templateOpOptions.map((o) => (
+                            <option key={o.value} value={o.value}>
+                              {o.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                    <div className="template-args-head">
+                      <span>Request arguments (JSON)</span>
+                      <button
+                        className="btn ghost small"
+                        onClick={() => setTplArgs(templateFor(tplOp))}
+                        disabled={savingTpl}
+                      >
+                        Reset template
+                      </button>
+                    </div>
+                    <label className="field template-args-field">
+                      <textarea
+                        className="code-input"
+                        value={tplArgs}
+                        onChange={(e) => setTplArgs(e.target.value)}
+                        spellCheck={false}
+                        rows={12}
+                      />
+                    </label>
+                    {tplMsg && <div className={`inline-msg ${tplMsg.kind}`}>{tplMsg.text}</div>}
+                    <div className="ws-actions modal-actions">
+                      <button className="btn ghost" onClick={closeTemplateEditor} disabled={savingTpl}>
+                        Cancel
+                      </button>
+                      <button
+                        className="btn primary"
+                        disabled={savingTpl || !tplName.trim()}
+                        onClick={() => void saveTemplateEditor()}
+                      >
+                        {savingTpl ? 'Saving...' : editingTplId ? 'Update Template' : 'Add Template'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {deletingTpl && (
+                <div
+                  className="modal-backdrop"
+                  onMouseDown={(e) => {
+                    if (e.target === e.currentTarget && !deletingTplBusy) setDeletingTpl(null);
+                  }}
+                >
+                  <div
+                    className="modal-card modal-confirm"
+                    role="alertdialog"
+                    aria-modal="true"
+                    aria-label="Delete Request Template"
+                  >
+                    <div className="modal-head">
+                      <h3>Delete Request Template</h3>
+                    </div>
+                    <p className="confirm-text">
+                      Delete template <strong>{deletingTpl.name}</strong>? This cannot be undone.
+                    </p>
+                    <div className="ws-actions modal-actions">
+                      <button
+                        className="btn ghost"
+                        onClick={() => setDeletingTpl(null)}
+                        disabled={deletingTplBusy}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        className="btn danger-solid"
+                        onClick={() => void deleteRequestTemplate(deletingTpl)}
+                        disabled={deletingTplBusy}
+                      >
+                        {deletingTplBusy ? 'Deleting...' : 'Delete'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
           )}
 
           {view === 'settings' && (

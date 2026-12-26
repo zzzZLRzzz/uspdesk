@@ -22,6 +22,7 @@ import (
 	"uspdesk/internal/transport"
 	"uspdesk/internal/usecase/settings"
 	"uspdesk/internal/usecase/system"
+	templatesusecase "uspdesk/internal/usecase/templates"
 	"uspdesk/internal/usecase/usp"
 )
 
@@ -89,10 +90,11 @@ func newTestAPI(t *testing.T, dir, endpointID string) *httptest.Server {
 		"index.html": &fstest.MapFile{Data: []byte("<!doctype html><title>uspdesk-test</title>")},
 	}
 	srv, err := restapi.New(restapi.Options{
-		Devices:  uspSvc,
-		Settings: settingsSvc,
-		System:   systemSvc,
-		WebFS:    webFS,
+		Devices:   uspSvc,
+		Settings:  settingsSvc,
+		System:    systemSvc,
+		Templates: templatesusecase.New(file.NewRequestTemplateStore(dir)),
+		WebFS:     webFS,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -406,6 +408,80 @@ func TestLogsTail(t *testing.T) {
 	_, lines, _ = get("10")
 	if len(lines) != 3 || !strings.Contains(lines[0], "line 1") {
 		t.Fatalf("all lines expected: %#v", lines)
+	}
+}
+
+func TestRequestTemplateAPI(t *testing.T) {
+	dir := t.TempDir()
+	saveControllerID(t, dir, "self::test-controller")
+	if _, err := file.NewConfigStore(dir).LoadOrCreate(); err != nil {
+		t.Fatal(err)
+	}
+	ts := newTestAPI(t, dir, "self::test-controller")
+	client := ts.Client()
+
+	do := func(method, path, body string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequest(method, ts.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+
+	code, body := do(http.MethodGet, "/api/request-templates", "")
+	if code != http.StatusOK || !strings.Contains(body, `"templates":[]`) {
+		t.Fatalf("initial list: code=%d body=%s", code, body)
+	}
+	code, body = do(http.MethodPost, "/api/request-templates", `{"name":" ","op":"get","args":"{}"}`)
+	if code != http.StatusBadRequest {
+		t.Fatalf("empty name accepted: code=%d body=%s", code, body)
+	}
+	code, body = do(http.MethodPost, "/api/request-templates", `{"name":"Read WiFi","op":"get","args":"{\"param_paths\":[\"Device.WiFi.\"]}"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("create failed: code=%d body=%s", code, body)
+	}
+	var created struct {
+		Template entity.RequestTemplate `json:"template"`
+	}
+	if err := json.Unmarshal([]byte(body), &created); err != nil || created.Template.ID == "" {
+		t.Fatalf("decode created: %v body=%s", err, body)
+	}
+	code, body = do(http.MethodGet, "/api/request-templates", "")
+	if code != http.StatusOK || !strings.Contains(body, "Read WiFi") {
+		t.Fatalf("list after create: code=%d body=%s", code, body)
+	}
+	code, body = do(http.MethodPost, "/api/request-templates", `{"name":"Bad Get","op":"get","args":"{}"}`)
+	if code != http.StatusBadRequest {
+		t.Fatalf("invalid get args accepted: code=%d body=%s", code, body)
+	}
+	code, body = do(http.MethodPut, "/api/request-templates/"+created.Template.ID, `{"name":"Read all","op":"get_supported_dm","args":"{\"obj_paths\":[\"Device.\"]}"}`)
+	if code != http.StatusOK || !strings.Contains(body, "Read all") || !strings.Contains(body, "get_supported_dm") {
+		t.Fatalf("update failed: code=%d body=%s", code, body)
+	}
+	code, body = do(http.MethodPut, "/api/request-templates/missing", `{"name":"x","op":"get","args":"{\"param_paths\":[\"Device.WiFi.\"]}"}`)
+	if code != http.StatusNotFound {
+		t.Fatalf("missing update: code=%d body=%s", code, body)
+	}
+	code, body = do(http.MethodDelete, "/api/request-templates/"+created.Template.ID, "")
+	if code != http.StatusOK {
+		t.Fatalf("delete failed: code=%d body=%s", code, body)
+	}
+	code, body = do(http.MethodGet, "/api/request-templates", "")
+	if code != http.StatusOK || !strings.Contains(body, `"templates":[]`) {
+		t.Fatalf("list after delete: code=%d body=%s", code, body)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "request_templates.json")); err != nil {
+		t.Fatalf("request_templates.json not persisted: %v", err)
 	}
 }
 

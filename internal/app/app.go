@@ -28,6 +28,7 @@ import (
 	mqtttransport "uspdesk/internal/transport/mqtt"
 	"uspdesk/internal/usecase/settings"
 	"uspdesk/internal/usecase/system"
+	templatesusecase "uspdesk/internal/usecase/templates"
 	"uspdesk/internal/usecase/usp"
 	"uspdesk/web"
 )
@@ -89,6 +90,8 @@ func Run(parent context.Context, opts RunOptions) error {
 		return err
 	}
 	settingsSvc := settings.New(cfgStore)
+	requestTemplateStore := file.NewRequestTemplateStore(opts.DataDir)
+	templatesSvc := templatesusecase.New(requestTemplateStore)
 	logSvc := logfile.New(filepath.Join(opts.DataDir, "logs", "uspdesk.log"))
 	systemSvc := system.New(system.Options{
 		Version:          opts.Version,
@@ -100,10 +103,11 @@ func Run(parent context.Context, opts RunOptions) error {
 		Transports:       tr.statuses,
 	}, logSvc)
 	apiSrv, err := restapi.New(restapi.Options{
-		Devices:  uspSvc,
-		Settings: settingsSvc,
-		System:   systemSvc,
-		WebFS:    web.Dist(),
+		Devices:   uspSvc,
+		Settings:  settingsSvc,
+		System:    systemSvc,
+		Templates: templatesSvc,
+		WebFS:     web.Dist(),
 	})
 	if err != nil {
 		_ = uiLn.Close()

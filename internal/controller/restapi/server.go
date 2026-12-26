@@ -41,11 +41,20 @@ type SystemUsecase interface {
 	Logs(limit int) (string, []string, error)
 }
 
+// TemplateUsecase manages saved request templates.
+type TemplateUsecase interface {
+	List() ([]entity.RequestTemplate, error)
+	Create(name, op, args string) (entity.RequestTemplate, error)
+	Update(id, name, op, args string) (entity.RequestTemplate, error)
+	Delete(id string) error
+}
+
 type Options struct {
-	Devices  DeviceUsecase
-	Settings SettingsUsecase
-	System   SystemUsecase
-	WebFS    fs.FS
+	Devices   DeviceUsecase
+	Settings  SettingsUsecase
+	System    SystemUsecase
+	Templates TemplateUsecase
+	WebFS     fs.FS
 }
 
 type Server struct {
@@ -64,6 +73,9 @@ func New(opts Options) (*Server, error) {
 	}
 	if opts.System == nil {
 		return nil, errors.New("system usecase is required")
+	}
+	if opts.Templates == nil {
+		return nil, errors.New("template usecase is required")
 	}
 	if opts.WebFS == nil {
 		return nil, errors.New("web fs is required")

@@ -12,4 +12,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/config", s.handleGetConfig)
 	s.mux.HandleFunc("PUT /api/config/transports/ws", s.handlePutWSTransport)
 	s.mux.HandleFunc("PUT /api/config/transports/mqtt", s.handlePutMQTTTransport)
+	s.mux.HandleFunc("GET /api/request-templates", s.handleListTemplates)
+	s.mux.HandleFunc("POST /api/request-templates", s.handleCreateTemplate)
+	s.mux.HandleFunc("PUT /api/request-templates/{id}", s.handleUpdateTemplate)
+	s.mux.HandleFunc("DELETE /api/request-templates/{id}", s.handleDeleteTemplate)
 }
