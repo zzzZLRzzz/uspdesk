@@ -2,6 +2,7 @@ package mockagent
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -29,6 +30,7 @@ type MQTTConfig struct {
 	Logger          *slog.Logger
 	ReconnectDelay  time.Duration
 	KeepAlive       uint16
+	TLSConfig       *tls.Config
 }
 
 // MQTTAgent is an independent mock USP Agent that talks MQTT 5 to the
@@ -71,6 +73,7 @@ func (a *MQTTAgent) run(ctx context.Context) {
 		SessionExpiryInterval:         0,
 		ConnectTimeout:                5 * time.Second,
 		ReconnectBackoff:              autopaho.NewConstantBackoff(a.opts.ReconnectDelay),
+		TlsCfg:                        a.opts.TLSConfig,
 		OnConnectionUp: func(cm *autopaho.ConnectionManager, _ *paho.Connack) {
 			go a.onConnected(ctx, cm)
 		},

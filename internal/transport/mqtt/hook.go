@@ -39,6 +39,7 @@ func (h *brokerHook) OnConnect(cl *broker.Client, _ packets.Packet) error {
 		h.server.handler.OnOpen(entity.ConnInfo{
 			ID:            cl.ID,
 			Type:          entity.ConnTypeMQTT,
+			Secure:        h.server.secure,
 			RemoteAddr:    cl.Net.Remote,
 			SessionPolicy: h.server.sessionPolicy,
 		})
@@ -58,6 +59,7 @@ func (h *brokerHook) OnDisconnect(cl *broker.Client, err error, _ bool) {
 		h.server.handler.OnClose(entity.ConnInfo{
 			ID:            cl.ID,
 			Type:          entity.ConnTypeMQTT,
+			Secure:        h.server.secure,
 			RemoteAddr:    cl.Net.Remote,
 			SessionPolicy: h.server.sessionPolicy,
 		}, err)
@@ -87,6 +89,7 @@ func (h *brokerHook) OnPublished(cl *broker.Client, pk packets.Packet) {
 		h.server.handler.OnRecord(entity.ConnInfo{
 			ID:            cl.ID,
 			Type:          entity.ConnTypeMQTT,
+			Secure:        h.server.secure,
 			RemoteAddr:    cl.Net.Remote,
 			SessionPolicy: h.server.sessionPolicy,
 		}, rec, pk.Payload)

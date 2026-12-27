@@ -243,7 +243,7 @@ func TestConfigEditingWS(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &cfg); err != nil {
 		t.Fatalf("decode config: %v", err)
 	}
-	if cfg.Server.Transports.WS.Listen != "0.0.0.0:8090" || cfg.Server.Transports.WS.Path != "/usp" {
+	if cfg.Server.Transports.WS.Listen != "0.0.0.0:80" || cfg.Server.Transports.WS.Path != "/usp" {
 		t.Fatalf("unexpected ws transport config: %+v", cfg.Server.Transports.WS)
 	}
 
@@ -253,7 +253,7 @@ func TestConfigEditingWS(t *testing.T) {
 	if code != http.StatusBadRequest || !strings.Contains(body, "listen") {
 		t.Fatalf("invalid ws listen should be 400: code=%d body=%s", code, body)
 	}
-	if saved, _ := file.NewConfigStore(dir).LoadOrCreate(); saved.Server.Transports.WS.Listen != "0.0.0.0:8090" {
+	if saved, _ := file.NewConfigStore(dir).LoadOrCreate(); saved.Server.Transports.WS.Listen != "0.0.0.0:80" {
 		t.Fatalf("config.yaml changed after rejected update: %+v", saved.Server.Transports.WS)
 	}
 

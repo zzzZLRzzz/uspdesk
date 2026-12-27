@@ -21,6 +21,7 @@ import (
 	"uspdesk/internal/logging"
 	"uspdesk/internal/mockagent"
 	"uspdesk/internal/platform"
+	"uspdesk/internal/platform/tlsconfig"
 	"uspdesk/internal/repo/logfile"
 	"uspdesk/internal/repo/memory"
 	"uspdesk/internal/repo/persistent/file"
@@ -53,11 +54,13 @@ func Run(parent context.Context, opts RunOptions) error {
 	if err != nil {
 		return err
 	}
-	wsCfg := cfg.Server.Transports.WS
-	mqttCfg := cfg.Server.Transports.MQTT
 	mockEffective := cfg.MockAgent.Enabled && !opts.NoMock
-	if mockEffective && !wsCfg.Enabled && !mqttCfg.Enabled {
-		return errors.New("mock_agent.enabled requires server.transports.ws.enabled or server.transports.mqtt.enabled")
+	trCfg := cfg.Server.Transports
+	if mockEffective && !trCfg.WS.Enabled && !trCfg.WSS.Enabled && !trCfg.MQTT.Enabled && !trCfg.MQTTS.Enabled {
+		return errors.New("mock_agent.enabled requires at least one enabled transport (ws, wss, mqtt, mqtts)")
+	}
+	if err := ensureDefaultTLS(opts.DataDir, cfg); err != nil {
+		return fmt.Errorf("prepare default TLS certificate: %w", err)
 	}
 
 	logWriter := &lumberjack.Logger{
@@ -79,7 +82,7 @@ func Run(parent context.Context, opts RunOptions) error {
 		Transports: registry,
 	})
 
-	tr, err := startTransports(cfg, uspSvc, registry, logger)
+	tr, err := startTransports(cfg, opts.DataDir, uspSvc, registry, logger)
 	if err != nil {
 		return err
 	}
@@ -146,7 +149,7 @@ func Run(parent context.Context, opts RunOptions) error {
 	}
 
 	if mockEffective {
-		startMockAgents(ctx, cfg, tr, logger)
+		startMockAgents(ctx, cfg, opts.DataDir, tr, logger)
 	}
 
 	runErr := waitForStop(ctx, errCh, logger)
@@ -158,21 +161,64 @@ func Run(parent context.Context, opts RunOptions) error {
 	return runErr
 }
 
-func startMockAgents(ctx context.Context, cfg config.Config, tr *transportRuntime, logger *slog.Logger) {
-	wsMockID := cfg.MockAgent.EndpointID
-	mqttMockID := nextMockEndpointID(wsMockID)
+// ensureDefaultTLS generates a self-signed certificate for the default TLS
+// paths so fresh installations can enable WSS and MQTTS without manual setup.
+// Custom certificate paths are left untouched and fail in the TLS loader when
+// missing.
+func ensureDefaultTLS(dataDir string, cfg config.Config) error {
+	tr := cfg.Server.Transports
+	isDefault := func(t config.TLSConfig) bool {
+		return t.CertFile == config.DefaultTLSCertFile && t.KeyFile == config.DefaultTLSKeyFile
+	}
+	wssDefault := tr.WSS.Enabled && isDefault(tr.WSS.TLS)
+	mqttsDefault := tr.MQTTS.Enabled && isDefault(tr.MQTTS.TLS)
+	if !wssDefault && !mqttsDefault {
+		return nil
+	}
+	return tlsconfig.EnsureSelfSigned(
+		filepath.Join(dataDir, config.DefaultTLSCertFile),
+		filepath.Join(dataDir, config.DefaultTLSKeyFile),
+	)
+}
+
+// mockAgentIDs derives one distinct Endpoint ID per transport from the
+// configured base ID so all four mock agents can hold independent sessions.
+func mockAgentIDs(base string) (ws, wss, mqtt, mqtts string) {
+	wss = nextMockEndpointID(base)
+	mqtt = nextMockEndpointID(wss)
+	mqtts = nextMockEndpointID(mqtt)
+	return base, wss, mqtt, mqtts
+}
+
+func startMockAgents(ctx context.Context, cfg config.Config, dataDir string, tr *transportRuntime, logger *slog.Logger) {
+	wsMockID, wssMockID, mqttMockID, mqttsMockID := mockAgentIDs(cfg.MockAgent.EndpointID)
+
 	if tr.wsLoopbackURL != "" {
-		mock := mockagent.New(mockagent.Options{
+		mockagent.New(mockagent.Options{
 			URL:          tr.wsLoopbackURL,
 			ControllerID: cfg.Controller.EndpointID,
 			EndpointID:   wsMockID,
 			Logger:       logger,
-		})
-		mock.Start(ctx)
+		}).Start(ctx)
 	}
+
+	if tr.wssLoopbackURL != "" {
+		clientTLS, err := tlsconfig.Client(resolveTLS(dataDir, cfg.Server.Transports.WSS.TLS))
+		if err != nil {
+			logger.Warn("failed to build wss mock agent TLS config; skipping wss mock agent", "err", err)
+		} else {
+			mockagent.New(mockagent.Options{
+				URL:          tr.wssLoopbackURL,
+				ControllerID: cfg.Controller.EndpointID,
+				EndpointID:   wssMockID,
+				Logger:       logger,
+				TLSConfig:    clientTLS,
+			}).Start(ctx)
+		}
+	}
+
 	if tr.mqttSrv != nil {
-		mqttConfig := cfg.Server.Transports.MQTT
-		mock := mockagent.NewMQTT(mockagent.MQTTConfig{
+		mockagent.NewMQTT(mockagent.MQTTConfig{
 			BrokerURL:       tr.mqttSrv.BrokerURL(),
 			ClientID:        mqttMockID,
 			ControllerTopic: tr.mqttSrv.ControllerTopic(),
@@ -180,10 +226,38 @@ func startMockAgents(ctx context.Context, cfg config.Config, tr *transportRuntim
 			ControllerID:    cfg.Controller.EndpointID,
 			EndpointID:      mqttMockID,
 			Logger:          logger,
-			KeepAlive:       uint16(mqttConfig.KeepAliveSeconds),
-		})
-		mock.Start(ctx)
+			KeepAlive:       uint16(cfg.Server.Transports.MQTT.KeepAliveSeconds),
+		}).Start(ctx)
 	}
+
+	if tr.mqttsSrv != nil {
+		clientTLS, err := tlsconfig.Client(resolveTLS(dataDir, cfg.Server.Transports.MQTTS.TLS))
+		if err != nil {
+			logger.Warn("failed to build mqtts mock agent TLS config; skipping mqtts mock agent", "err", err)
+		} else {
+			mockagent.NewMQTT(mockagent.MQTTConfig{
+				BrokerURL:       tr.mqttsSrv.BrokerURL(),
+				ClientID:        mqttsMockID,
+				ControllerTopic: tr.mqttsSrv.ControllerTopic(),
+				AgentTopic:      mqtttransport.AgentTopic(mqttsMockID),
+				ControllerID:    cfg.Controller.EndpointID,
+				EndpointID:      mqttsMockID,
+				Logger:          logger,
+				KeepAlive:       uint16(cfg.Server.Transports.MQTTS.KeepAliveSeconds),
+				TLSConfig:       clientTLS,
+			}).Start(ctx)
+		}
+	}
+}
+
+func transportScheme(t entity.TransportStatus) string {
+	if t.Secure {
+		if t.Type == entity.ConnTypeMQTT {
+			return "mqtts"
+		}
+		return "wss"
+	}
+	return string(t.Type)
 }
 
 type startupInfo struct {
@@ -201,24 +275,25 @@ func logStartup(logger *slog.Logger, info startupInfo) {
 		info.version, info.controllerID, info.uiAddr, info.mockEnabled, info.dataDir))
 	for _, t := range info.transports {
 		for _, ep := range t.Endpoints {
-			logger.Info(fmt.Sprintf("%s transport endpoint, %s: %s", t.Type, ep.Scope, ep.URL))
+			logger.Info(fmt.Sprintf("%s transport endpoint, %s: %s", transportScheme(t), ep.Scope, ep.URL))
 		}
 	}
 	fmt.Printf("\nuspdesk %s started\n", info.version)
 	fmt.Printf("  UI: %s\n", info.uiURL)
 	for _, t := range info.transports {
+		label := strings.ToUpper(transportScheme(t))
 		if !t.Enabled {
-			fmt.Printf("  %s transport: disabled\n", strings.ToUpper(string(t.Type)))
+			fmt.Printf("  %s transport: disabled\n", label)
 			continue
 		}
 		if t.Type == entity.ConnTypeMQTT {
-			fmt.Printf("  MQTT transport broker listening on %s (controller topic %s)\n", t.Listen, t.Topic)
+			fmt.Printf("  %s transport broker listening on %s (controller topic %s)\n", label, t.Listen, t.Topic)
 			for _, ep := range t.Endpoints {
 				fmt.Printf("    broker endpoint (%s): %s\n", ep.Scope, ep.URL)
 			}
 			continue
 		}
-		fmt.Printf("  %s transport listening on %s (path %s)\n", strings.ToUpper(string(t.Type)), t.Listen, t.Path)
+		fmt.Printf("  %s transport listening on %s (path %s)\n", label, t.Listen, t.Path)
 		for _, ep := range t.Endpoints {
 			fmt.Printf("    agent endpoint (%s): %s\n", ep.Scope, ep.URL)
 		}

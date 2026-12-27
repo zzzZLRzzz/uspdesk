@@ -18,6 +18,14 @@ type Config struct {
 	Protocol   ProtocolConfig   `yaml:"protocol" json:"protocol"`
 }
 
+// Default transport listeners.
+const (
+	DefaultWSListen    = "0.0.0.0:80"
+	DefaultWSSListen   = "0.0.0.0:443"
+	DefaultMQTTListen  = "0.0.0.0:1883"
+	DefaultMQTTSListen = "0.0.0.0:8883"
+)
+
 // WSTransportConfig holds settings for the plaintext WebSocket transport.
 type WSTransportConfig struct {
 	Enabled             bool                 `yaml:"enabled" json:"enabled"`
@@ -28,7 +36,17 @@ type WSTransportConfig struct {
 	SingleSessionPolicy entity.SessionPolicy `yaml:"single_session_policy" json:"single_session_policy"`
 }
 
-// WSSTransportConfig is reserved for a future TLS WebSocket transport.
+// TLSConfig holds certificate settings shared by the WSS and MQTTS
+// transports. Relative paths are resolved against the data directory.
+type TLSConfig struct {
+	CertFile          string `yaml:"cert_file" json:"cert_file"`
+	KeyFile           string `yaml:"key_file" json:"key_file"`
+	ClientCAFile      string `yaml:"client_ca_file" json:"client_ca_file"`
+	RequireClientCert bool   `yaml:"require_client_cert" json:"require_client_cert"`
+	MinVersion        string `yaml:"min_version" json:"min_version"`
+}
+
+// WSSTransportConfig holds settings for the TLS WebSocket transport.
 type WSSTransportConfig struct {
 	Enabled             bool                 `yaml:"enabled" json:"enabled"`
 	Listen              string               `yaml:"listen" json:"listen"`
@@ -36,10 +54,7 @@ type WSSTransportConfig struct {
 	PingIntervalSeconds int                  `yaml:"ping_interval_seconds" json:"ping_interval_seconds"`
 	PongTimeoutSeconds  int                  `yaml:"pong_timeout_seconds" json:"pong_timeout_seconds"`
 	SingleSessionPolicy entity.SessionPolicy `yaml:"single_session_policy" json:"single_session_policy"`
-	CertFile            string               `yaml:"cert_file" json:"cert_file"`
-	KeyFile             string               `yaml:"key_file" json:"key_file"`
-	ClientCAFile        string               `yaml:"client_ca_file" json:"client_ca_file"`
-	RequireClientCert   bool                 `yaml:"require_client_cert" json:"require_client_cert"`
+	TLS                 TLSConfig            `yaml:"tls" json:"tls"`
 }
 
 // MQTTTransportConfig holds settings for the built-in MQTT 5 broker transport.
@@ -49,11 +64,20 @@ type MQTTTransportConfig struct {
 	KeepAliveSeconds int    `yaml:"keepalive_seconds" json:"keepalive_seconds"`
 }
 
+// MQTTSTransportConfig holds settings for the MQTT over TLS broker transport.
+type MQTTSTransportConfig struct {
+	Enabled          bool      `yaml:"enabled" json:"enabled"`
+	Listen           string    `yaml:"listen" json:"listen"`
+	KeepAliveSeconds int       `yaml:"keepalive_seconds" json:"keepalive_seconds"`
+	TLS              TLSConfig `yaml:"tls" json:"tls"`
+}
+
 // TransportsConfig groups all transports; each transport owns its settings.
 type TransportsConfig struct {
-	WS   WSTransportConfig   `yaml:"ws" json:"ws"`
-	WSS  WSSTransportConfig  `yaml:"wss" json:"wss"`
-	MQTT MQTTTransportConfig `yaml:"mqtt" json:"mqtt"`
+	WS    WSTransportConfig    `yaml:"ws" json:"ws"`
+	WSS   WSSTransportConfig   `yaml:"wss" json:"wss"`
+	MQTT  MQTTTransportConfig  `yaml:"mqtt" json:"mqtt"`
+	MQTTS MQTTSTransportConfig `yaml:"mqtts" json:"mqtts"`
 }
 
 type UIConfig struct {
@@ -92,24 +116,31 @@ func Default() Config {
 	c.Server.UI.Listen = "127.0.0.1:0"
 	c.Server.Transports.WS = WSTransportConfig{
 		Enabled:             true,
-		Listen:              "0.0.0.0:8090",
+		Listen:              DefaultWSListen,
 		Path:                "/usp",
 		PingIntervalSeconds: 20,
 		PongTimeoutSeconds:  60,
 		SingleSessionPolicy: entity.SessionPolicyReplace,
 	}
 	c.Server.Transports.WSS = WSSTransportConfig{
-		Enabled:             false,
-		Listen:              "0.0.0.0:8443",
+		Enabled:             true,
+		Listen:              DefaultWSSListen,
 		Path:                "/usp",
 		PingIntervalSeconds: 20,
 		PongTimeoutSeconds:  60,
 		SingleSessionPolicy: entity.SessionPolicyReplace,
+		TLS:                 defaultTLSConfig(),
 	}
 	c.Server.Transports.MQTT = MQTTTransportConfig{
 		Enabled:          true,
-		Listen:           "0.0.0.0:1883",
+		Listen:           DefaultMQTTListen,
 		KeepAliveSeconds: 30,
+	}
+	c.Server.Transports.MQTTS = MQTTSTransportConfig{
+		Enabled:          true,
+		Listen:           DefaultMQTTSListen,
+		KeepAliveSeconds: 30,
+		TLS:              defaultTLSConfig(),
 	}
 	c.Log = LogConfig{
 		Level:      "info",
@@ -122,6 +153,21 @@ func Default() Config {
 	c.MockAgent.EndpointID = "self::mock-cpe-001"
 	c.Protocol.Integrity = false
 	return c
+}
+
+// Default TLS file paths (relative to the data directory). uspdesk generates
+// a self-signed certificate at these paths when they do not exist yet.
+const (
+	DefaultTLSCertFile = "certs/server.crt"
+	DefaultTLSKeyFile  = "certs/server.key"
+)
+
+func defaultTLSConfig() TLSConfig {
+	return TLSConfig{
+		CertFile:   DefaultTLSCertFile,
+		KeyFile:    DefaultTLSKeyFile,
+		MinVersion: "1.2",
+	}
 }
 
 func validateListen(field, addr string) error {
@@ -170,6 +216,24 @@ func validateMQTTTransport(field, listen string, keepAliveSec int) error {
 	return nil
 }
 
+func validateTLS(field string, tls TLSConfig) error {
+	if strings.TrimSpace(tls.CertFile) == "" {
+		return fmt.Errorf("%s.tls.cert_file must not be empty", field)
+	}
+	if strings.TrimSpace(tls.KeyFile) == "" {
+		return fmt.Errorf("%s.tls.key_file must not be empty", field)
+	}
+	if tls.RequireClientCert && strings.TrimSpace(tls.ClientCAFile) == "" {
+		return fmt.Errorf("%s.tls.client_ca_file must not be empty when require_client_cert is enabled", field)
+	}
+	switch strings.TrimSpace(tls.MinVersion) {
+	case "", "1.2", "1.3":
+	default:
+		return fmt.Errorf("%s.tls.min_version must be 1.2 or 1.3", field)
+	}
+	return nil
+}
+
 func (c Config) Validate() error {
 	if err := validateListen("server.ui.listen", c.Server.UI.Listen); err != nil {
 		return err
@@ -184,11 +248,22 @@ func (c Config) Validate() error {
 		return err
 	}
 	if wss.Enabled {
-		return errors.New("server.transports.wss.enabled is reserved and not implemented yet")
+		if err := validateTLS("server.transports.wss", wss.TLS); err != nil {
+			return err
+		}
 	}
 	mqttCfg := c.Server.Transports.MQTT
 	if err := validateMQTTTransport("server.transports.mqtt", mqttCfg.Listen, mqttCfg.KeepAliveSeconds); err != nil {
 		return err
+	}
+	mqttsCfg := c.Server.Transports.MQTTS
+	if err := validateMQTTTransport("server.transports.mqtts", mqttsCfg.Listen, mqttsCfg.KeepAliveSeconds); err != nil {
+		return err
+	}
+	if mqttsCfg.Enabled {
+		if err := validateTLS("server.transports.mqtts", mqttsCfg.TLS); err != nil {
+			return err
+		}
 	}
 	if c.Protocol.Integrity {
 		return errors.New("protocol.integrity is reserved and not implemented yet")
@@ -214,8 +289,8 @@ func (c Config) Validate() error {
 		return errors.New("log.max_age_days must not be negative")
 	}
 	if c.MockAgent.Enabled {
-		if !ws.Enabled && !mqttCfg.Enabled {
-			return errors.New("mock_agent.enabled requires server.transports.ws.enabled or server.transports.mqtt.enabled")
+		if !ws.Enabled && !wss.Enabled && !mqttCfg.Enabled && !mqttsCfg.Enabled {
+			return errors.New("mock_agent.enabled requires at least one enabled transport (ws, wss, mqtt, mqtts)")
 		}
 		if strings.TrimSpace(c.MockAgent.EndpointID) == "" {
 			return errors.New("mock_agent.endpoint_id must not be empty")

@@ -11,6 +11,7 @@ type TransportEndpoint struct {
 // TransportStatus describes a configured transport for /api/status.
 type TransportStatus struct {
 	Type      ConnType            `json:"type"`
+	Secure    bool                `json:"secure"`
 	Enabled   bool                `json:"enabled"`
 	Listening bool                `json:"listening"`
 	Listen    string              `json:"listen,omitempty"`

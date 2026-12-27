@@ -58,7 +58,7 @@ func newHarnessWithPolicy(t *testing.T, policy string) (*harness, context.Contex
 		PongTimeout:   15 * time.Second,
 		SessionPolicy: entity.SessionPolicy(policy),
 	}, ctrl, log)
-	registry.Register(entity.ConnTypeWS, wsSrv)
+	registry.Register(entity.TransportID{Type: entity.ConnTypeWS}, wsSrv)
 	ts := httptest.NewServer(wsSrv)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)

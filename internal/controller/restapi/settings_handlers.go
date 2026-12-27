@@ -89,3 +89,45 @@ func (s *Server) handlePutMQTTTransport(w http.ResponseWriter, r *http.Request) 
 		"mqtt":             mqtt,
 	})
 }
+
+// handlePutWSSTransport validates and saves the WSS transport settings.
+func (s *Server) handlePutWSSTransport(w http.ResponseWriter, r *http.Request) {
+	var body config.WSSTransportConfig
+	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + err.Error()})
+		return
+	}
+	wss, err := s.opts.Settings.UpdateWSSTransport(body)
+	if err != nil {
+		writeUsecaseError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":               true,
+		"restart_required": true,
+		"wss":              wss,
+	})
+}
+
+// handlePutMQTTSTransport validates and saves the MQTTS transport settings.
+func (s *Server) handlePutMQTTSTransport(w http.ResponseWriter, r *http.Request) {
+	var body config.MQTTSTransportConfig
+	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + err.Error()})
+		return
+	}
+	mqtts, err := s.opts.Settings.UpdateMQTTSTransport(body)
+	if err != nil {
+		writeUsecaseError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":               true,
+		"restart_required": true,
+		"mqtts":            mqtts,
+	})
+}

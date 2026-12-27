@@ -41,6 +41,7 @@ func (c *Conn) info() entity.ConnInfo {
 	return entity.ConnInfo{
 		ID:            c.id,
 		Type:          entity.ConnTypeWS,
+		Secure:        c.srv.secure,
 		RemoteAddr:    c.remoteAddr,
 		SessionPolicy: c.srv.sessionPolicy,
 	}

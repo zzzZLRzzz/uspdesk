@@ -23,6 +23,7 @@ type Config struct {
 	PingInterval  time.Duration
 	PongTimeout   time.Duration
 	SessionPolicy entity.SessionPolicy
+	Secure        bool // true for wss
 }
 
 type Server struct {
@@ -32,6 +33,7 @@ type Server struct {
 	pingInterval  time.Duration
 	pongWait      time.Duration
 	sessionPolicy entity.SessionPolicy
+	secure        bool
 	nextID        atomic.Uint64
 
 	mu    sync.Mutex
@@ -66,6 +68,7 @@ func New(cfg Config, handler transport.Handler, log *slog.Logger) *Server {
 		pingInterval:  cfg.PingInterval,
 		pongWait:      cfg.PongTimeout,
 		sessionPolicy: cfg.SessionPolicy,
+		secure:        cfg.Secure,
 		conns:         make(map[string]*Conn),
 	}
 }

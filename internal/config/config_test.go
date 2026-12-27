@@ -11,12 +11,20 @@ func TestDefaults(t *testing.T) {
 		t.Fatalf("controller id should default empty for auto-generation, got %q", cfg.Controller.EndpointID)
 	}
 	ws := cfg.Server.Transports.WS
-	if !ws.Enabled || ws.Listen != "0.0.0.0:8090" || ws.Path != "/usp" || ws.PingIntervalSeconds != 20 || ws.PongTimeoutSeconds != 60 || ws.SingleSessionPolicy != "replace" {
+	if !ws.Enabled || ws.Listen != "0.0.0.0:80" || ws.Path != "/usp" || ws.PingIntervalSeconds != 20 || ws.PongTimeoutSeconds != 60 || ws.SingleSessionPolicy != "replace" {
 		t.Fatalf("unexpected ws defaults: %+v", ws)
 	}
 	mqtt := cfg.Server.Transports.MQTT
 	if !mqtt.Enabled || mqtt.Listen != "0.0.0.0:1883" || mqtt.KeepAliveSeconds != 30 {
 		t.Fatalf("unexpected mqtt defaults: %+v", mqtt)
+	}
+	wss := cfg.Server.Transports.WSS
+	if !wss.Enabled || wss.Listen != "0.0.0.0:443" || wss.Path != "/usp" || wss.TLS.CertFile != "certs/server.crt" || wss.TLS.KeyFile != "certs/server.key" || wss.TLS.MinVersion != "1.2" {
+		t.Fatalf("unexpected wss defaults: %+v", wss)
+	}
+	mqtts := cfg.Server.Transports.MQTTS
+	if !mqtts.Enabled || mqtts.Listen != "0.0.0.0:8883" || mqtts.KeepAliveSeconds != 30 || mqtts.TLS.CertFile != "certs/server.crt" {
+		t.Fatalf("unexpected mqtts defaults: %+v", mqtts)
 	}
 	if cfg.Log.Level != "info" || cfg.Log.MaxSizeMB != 20 || cfg.Log.MaxBackups != 5 || cfg.Log.MaxAgeDays != 30 || !cfg.Log.Compress {
 		t.Fatalf("unexpected log defaults: %+v", cfg.Log)
@@ -36,13 +44,34 @@ func TestInvalidConfigRejected(t *testing.T) {
 		{"port out of range", func(c *Config) { c.Server.Transports.WS.Listen = "0.0.0.0:70000" }},
 		{"bad ws policy", func(c *Config) { c.Server.Transports.WS.SingleSessionPolicy = "whatever" }},
 		{"non-positive ping interval", func(c *Config) { c.Server.Transports.WS.PingIntervalSeconds = 0 }},
-		{"wss reserved", func(c *Config) { c.Server.Transports.WSS.Enabled = true }},
+		{"wss enabled without cert", func(c *Config) {
+			c.Server.Transports.WSS.Enabled = true
+			c.Server.Transports.WSS.TLS.CertFile = ""
+		}},
+		{"wss enabled without key", func(c *Config) {
+			c.Server.Transports.WSS.Enabled = true
+			c.Server.Transports.WSS.TLS.KeyFile = " "
+		}},
+		{"wss mTLS without client CA", func(c *Config) {
+			c.Server.Transports.WSS.Enabled = true
+			c.Server.Transports.WSS.TLS.RequireClientCert = true
+		}},
+		{"wss bad min version", func(c *Config) {
+			c.Server.Transports.WSS.Enabled = true
+			c.Server.Transports.WSS.TLS.MinVersion = "1.0"
+		}},
+		{"mqtts enabled without cert", func(c *Config) {
+			c.Server.Transports.MQTTS.Enabled = true
+			c.Server.Transports.MQTTS.TLS.CertFile = ""
+		}},
 		{"bad mqtt listen", func(c *Config) { c.Server.Transports.MQTT.Listen = "not-an-address" }},
 		{"non-positive mqtt keepalive", func(c *Config) { c.Server.Transports.MQTT.KeepAliveSeconds = 0 }},
 		{"integrity reserved", func(c *Config) { c.Protocol.Integrity = true }},
 		{"mock requires transport", func(c *Config) {
 			c.Server.Transports.WS.Enabled = false
+			c.Server.Transports.WSS.Enabled = false
 			c.Server.Transports.MQTT.Enabled = false
+			c.Server.Transports.MQTTS.Enabled = false
 		}},
 		{"invalid controller endpoint id", func(c *Config) { c.Controller.EndpointID = "bad id" }},
 		{"invalid mock endpoint id", func(c *Config) { c.MockAgent.EndpointID = "bad id" }},
@@ -58,5 +87,17 @@ func TestInvalidConfigRejected(t *testing.T) {
 				t.Fatal("expected invalid config to be rejected")
 			}
 		})
+	}
+}
+
+func TestValidWSSAndMQTTSConfig(t *testing.T) {
+	cfg := Default()
+	cfg.Server.Transports.WSS.Enabled = true
+	cfg.Server.Transports.WSS.TLS.ClientCAFile = "certs/ca.crt"
+	cfg.Server.Transports.WSS.TLS.RequireClientCert = true
+	cfg.Server.Transports.MQTTS.Enabled = true
+	cfg.Server.Transports.MQTTS.TLS.MinVersion = "1.3"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("expected valid TLS transport config: %v", err)
 	}
 }

@@ -1,12 +1,22 @@
 package entity
 
-// ConnType identifies the transport family of an Agent connection.
+// ConnType identifies the MTP family of an Agent connection. Plain and TLS
+// variants share the same ConnType: an endpoint has at most one WS/WSS
+// session and at most one MQTT/MQTTS session.
 type ConnType string
 
 const (
 	ConnTypeWS   ConnType = "ws"
 	ConnTypeMQTT ConnType = "mqtt"
 )
+
+// TransportID identifies a concrete transport server instance. Type is the
+// MTP family used by sessions and the API; Secure selects the plain or TLS
+// listener (ws/wss, mqtt/mqtts).
+type TransportID struct {
+	Type   ConnType
+	Secure bool
+}
 
 // CloseReason is a transport-neutral reason for closing a connection.
 type CloseReason int
@@ -17,7 +27,7 @@ const (
 )
 
 // SessionPolicy controls how a new connection for an endpoint that already
-// has an active session on the same transport is handled.
+// has an active session on the same transport family is handled.
 type SessionPolicy string
 
 const (
@@ -29,17 +39,30 @@ const (
 type ConnInfo struct {
 	ID            string
 	Type          ConnType
+	Secure        bool
 	RemoteAddr    string
 	SessionPolicy SessionPolicy
 }
 
-// Ref returns the stable connection reference used by session indexes.
-func (c ConnInfo) Ref() ConnRef {
-	return ConnRef{Type: c.Type, ID: c.ID}
+// TransportID returns the concrete transport server that owns this connection.
+func (c ConnInfo) TransportID() TransportID {
+	return TransportID{Type: c.Type, Secure: c.Secure}
 }
 
-// ConnRef identifies one connection within its transport family.
+// Ref returns the stable connection reference used by session indexes.
+func (c ConnInfo) Ref() ConnRef {
+	return ConnRef{Type: c.Type, Secure: c.Secure, ID: c.ID}
+}
+
+// ConnRef identifies one connection within its transport family and concrete
+// server instance (plain or TLS).
 type ConnRef struct {
-	Type ConnType
-	ID   string
+	Type   ConnType
+	Secure bool
+	ID     string
+}
+
+// TransportID returns the concrete transport server for this connection.
+func (r ConnRef) TransportID() TransportID {
+	return TransportID{Type: r.Type, Secure: r.Secure}
 }

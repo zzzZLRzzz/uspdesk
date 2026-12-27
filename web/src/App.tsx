@@ -132,6 +132,7 @@ function templateFor(op: Op, version?: string): string {
 interface Device {
   endpoint_id: string;
   conn_type: string;
+  secure?: boolean;
   long_conn_status: boolean;
   mtp_conn_status: boolean;
   remote_addr: string;
@@ -141,11 +142,12 @@ interface Device {
 }
 
 function deviceKey(d: Device): string {
-  return `${d.conn_type}:${d.endpoint_id}`;
+  return `${d.conn_type}:${d.secure ? 'tls' : 'plain'}:${d.endpoint_id}`;
 }
 
-function connLabel(connType: string): string {
-  return connType === 'ws' ? 'websocket' : connType;
+function connLabel(connType: string, secure?: boolean): string {
+  const base = connType === 'ws' ? 'websocket' : connType;
+  return secure ? `${base}(secure)` : base;
 }
 
 interface HistoryEntry {
@@ -194,6 +196,7 @@ interface TransportEndpoint {
 
 interface TransportStatus {
   type: string;
+  secure?: boolean;
   enabled: boolean;
   listening: boolean;
   listen?: string;
@@ -217,13 +220,30 @@ interface MQTTConfig {
   keepalive_seconds: number;
 }
 
+interface TLSConfig {
+  cert_file: string;
+  key_file: string;
+  client_ca_file: string;
+  require_client_cert: boolean;
+  min_version: string;
+}
+
+interface WSSConfig extends WSConfig {
+  tls: TLSConfig;
+}
+
+interface MQTTSConfig extends MQTTConfig {
+  tls: TLSConfig;
+}
+
 interface AppConfig {
   server: {
     ui: { listen: string };
     transports: {
       ws: WSConfig;
-      wss: Record<string, unknown>;
+      wss: WSSConfig;
       mqtt: MQTTConfig;
+      mqtts: MQTTSConfig;
     };
   };
   log: { level: string };
@@ -315,6 +335,72 @@ function logLineClass(line: string): string {
   return m ? `level-${m[1].toLowerCase()}` : '';
 }
 
+
+function TLSFields({
+  value,
+  onChange,
+}: {
+  value: TLSConfig;
+  onChange: (patch: Partial<TLSConfig>) => void;
+}) {
+  return (
+    <>
+      <label className="field">
+        <span>Certificate file</span>
+        <input
+          className="text-input mono"
+          value={value.cert_file}
+          onChange={(e) => onChange({ cert_file: e.target.value })}
+          placeholder="certs/server.crt"
+          spellCheck={false}
+        />
+      </label>
+      <label className="field">
+        <span>Private key file</span>
+        <input
+          className="text-input mono"
+          value={value.key_file}
+          onChange={(e) => onChange({ key_file: e.target.value })}
+          placeholder="certs/server.key"
+          spellCheck={false}
+        />
+      </label>
+      <label className="field">
+        <span>Client CA file (mTLS)</span>
+        <input
+          className="text-input mono"
+          value={value.client_ca_file}
+          onChange={(e) => onChange({ client_ca_file: e.target.value })}
+          placeholder="certs/client-ca.crt"
+          spellCheck={false}
+        />
+      </label>
+      <label className="field">
+        <span>Require client certificate</span>
+        <span className="checkbox-row">
+          <input
+            type="checkbox"
+            checked={value.require_client_cert}
+            onChange={(e) => onChange({ require_client_cert: e.target.checked })}
+          />
+          {value.require_client_cert ? 'mTLS enabled' : 'Server certificate only'}
+        </span>
+      </label>
+      <label className="field">
+        <span>Minimum TLS version</span>
+        <select
+          className="text-input"
+          value={value.min_version || '1.2'}
+          onChange={(e) => onChange({ min_version: e.target.value })}
+        >
+          <option value="1.2">TLS 1.2</option>
+          <option value="1.3">TLS 1.3</option>
+        </select>
+      </label>
+    </>
+  );
+}
+
 export default function App() {
   const [status, setStatus] = useState<StatusInfo | null>(null);
   const [view, setView] = useState<View>('device');
@@ -344,6 +430,12 @@ export default function App() {
   const [mqttForm, setMqttForm] = useState<MQTTConfig | null>(null);
   const [mqttMsg, setMqttMsg] = useState<Msg | null>(null);
   const [savingMQTT, setSavingMQTT] = useState(false);
+  const [wssForm, setWssForm] = useState<WSSConfig | null>(null);
+  const [wssMsg, setWssMsg] = useState<Msg | null>(null);
+  const [savingWSS, setSavingWSS] = useState(false);
+  const [mqttsForm, setMqttsForm] = useState<MQTTSConfig | null>(null);
+  const [mqttsMsg, setMqttsMsg] = useState<Msg | null>(null);
+  const [savingMQTTS, setSavingMQTTS] = useState(false);
   const [requestTemplates, setRequestTemplates] = useState<RequestTemplate[]>([]);
   const [tplName, setTplName] = useState('');
   const [tplOp, setTplOp] = useState<Op>('get');
@@ -510,14 +602,18 @@ export default function App() {
     if (view !== 'settings') return;
     setIdentityMsg(null);
     setWsMsg(null);
+    setWssMsg(null);
     setMqttMsg(null);
+    setMqttsMsg(null);
     void api<{ endpoint_id: string }>('/api/identity')
       .then((r) => setIdentityInput(r.endpoint_id))
       .catch((e) => setIdentityMsg({ kind: 'error', text: (e as Error).message }));
     void api<AppConfig>('/api/config')
       .then((c) => {
         setWsForm(c.server.transports.ws);
+        setWssForm(c.server.transports.wss);
         setMqttForm(c.server.transports.mqtt);
+        setMqttsForm(c.server.transports.mqtts);
       })
       .catch((e) => setWsMsg({ kind: 'error', text: (e as Error).message }));
   }, [view]);
@@ -640,6 +736,82 @@ export default function App() {
       setMqttMsg({ kind: 'error', text: (e as Error).message });
     } finally {
       setSavingMQTT(false);
+    }
+  };
+
+  const updateWSS = (patch: Partial<WSSConfig>) => {
+    setWssForm((prev) => (prev ? { ...prev, ...patch } : prev));
+  };
+
+  const updateWSSTLS = (patch: Partial<TLSConfig>) => {
+    setWssForm((prev) => (prev ? { ...prev, tls: { ...prev.tls, ...patch } } : prev));
+  };
+
+  const saveWSS = async () => {
+    if (!wssForm) return;
+    setSavingWSS(true);
+    setWssMsg(null);
+    try {
+      const r = await api<{ ok: boolean; restart_required: boolean; wss: WSSConfig }>('/api/config/transports/wss', {
+        method: 'PUT',
+        body: JSON.stringify({
+          ...wssForm,
+          listen: wssForm.listen.trim(),
+          path: wssForm.path.trim(),
+          ping_interval_seconds: Number(wssForm.ping_interval_seconds),
+          pong_timeout_seconds: Number(wssForm.pong_timeout_seconds),
+          tls: {
+            ...wssForm.tls,
+            cert_file: wssForm.tls.cert_file.trim(),
+            key_file: wssForm.tls.key_file.trim(),
+            client_ca_file: wssForm.tls.client_ca_file.trim(),
+            min_version: wssForm.tls.min_version.trim(),
+          },
+        }),
+      });
+      setWssForm(r.wss);
+      setWssMsg({ kind: 'ok', text: 'Saved to config.yaml. Restart uspdesk to apply.' });
+    } catch (e) {
+      setWssMsg({ kind: 'error', text: (e as Error).message });
+    } finally {
+      setSavingWSS(false);
+    }
+  };
+
+  const updateMQTTS = (patch: Partial<MQTTSConfig>) => {
+    setMqttsForm((prev) => (prev ? { ...prev, ...patch } : prev));
+  };
+
+  const updateMQTTSTLS = (patch: Partial<TLSConfig>) => {
+    setMqttsForm((prev) => (prev ? { ...prev, tls: { ...prev.tls, ...patch } } : prev));
+  };
+
+  const saveMQTTS = async () => {
+    if (!mqttsForm) return;
+    setSavingMQTTS(true);
+    setMqttsMsg(null);
+    try {
+      const r = await api<{ ok: boolean; restart_required: boolean; mqtts: MQTTSConfig }>('/api/config/transports/mqtts', {
+        method: 'PUT',
+        body: JSON.stringify({
+          ...mqttsForm,
+          listen: mqttsForm.listen.trim(),
+          keepalive_seconds: Number(mqttsForm.keepalive_seconds),
+          tls: {
+            ...mqttsForm.tls,
+            cert_file: mqttsForm.tls.cert_file.trim(),
+            key_file: mqttsForm.tls.key_file.trim(),
+            client_ca_file: mqttsForm.tls.client_ca_file.trim(),
+            min_version: mqttsForm.tls.min_version.trim(),
+          },
+        }),
+      });
+      setMqttsForm(r.mqtts);
+      setMqttsMsg({ kind: 'ok', text: 'Saved to config.yaml. Restart uspdesk to apply.' });
+    } catch (e) {
+      setMqttsMsg({ kind: 'error', text: (e as Error).message });
+    } finally {
+      setSavingMQTTS(false);
     }
   };
 
@@ -773,10 +945,22 @@ export default function App() {
   const filteredTemplates =
     tplTypeFilter === 'all' ? requestTemplates : requestTemplates.filter((t) => t.op === tplTypeFilter);
   const onlineCount = devices.filter((d) => d.mtp_conn_status).length;
-  const wsTransport = (status?.transports || []).find((t) => t.type === 'ws') ?? null;
-  const mqttTransport = (status?.transports || []).find((t) => t.type === 'mqtt') ?? null;
+  const findTransport = (type: string, secure: boolean) =>
+    (status?.transports || []).find((t) => t.type === type && Boolean(t.secure) === secure) ?? null;
+  const wsTransport = findTransport('ws', false);
+  const wssTransport = findTransport('ws', true);
+  const mqttTransport = findTransport('mqtt', false);
+  const mqttsTransport = findTransport('mqtt', true);
   const wsDisabled = !wsTransport || !wsTransport.enabled;
+  const wssDisabled = !wssTransport || !wssTransport.enabled;
   const mqttDisabled = !mqttTransport || !mqttTransport.enabled;
+  const mqttsDisabled = !mqttsTransport || !mqttsTransport.enabled;
+  const transportSections = [
+    { key: 'ws', title: 'websocket', transport: wsTransport, disabled: wsDisabled },
+    { key: 'wss', title: 'websocket(secure)', transport: wssTransport, disabled: wssDisabled },
+    { key: 'mqtt', title: 'mqtt', transport: mqttTransport, disabled: mqttDisabled },
+    { key: 'mqtts', title: 'mqtt(secure)', transport: mqttsTransport, disabled: mqttsDisabled },
+  ];
   const responseBody =
     result?.response_json && result.response_json.trim() !== ''
       ? result.response_json
@@ -882,60 +1066,49 @@ export default function App() {
                   <h3>Controller Info</h3>
                   <div className="popover-pills">
                     <span className={`pill ${wsDisabled ? 'warn' : 'ok'}`}>
-                      WS {wsDisabled ? 'disabled' : 'listening'}
+                      websocket {wsDisabled ? 'disabled' : 'listening'}
+                    </span>
+                    <span className={`pill ${wssDisabled ? 'warn' : 'ok'}`}>
+                      websocket(secure) {wssDisabled ? 'disabled' : 'listening'}
                     </span>
                     <span className={`pill ${mqttDisabled ? 'warn' : 'ok'}`}>
-                      MQTT {mqttDisabled ? 'disabled' : 'listening'}
+                      mqtt {mqttDisabled ? 'disabled' : 'listening'}
+                    </span>
+                    <span className={`pill ${mqttsDisabled ? 'warn' : 'ok'}`}>
+                      mqtt(secure) {mqttsDisabled ? 'disabled' : 'listening'}
                     </span>
                   </div>
                 </div>
-                <div className="popover-section">
-                  <div className="popover-row">
-                    <span>WebSocket transport</span>
-                    {wsDisabled ? (
-                      <span className="popover-muted">Disabled (enable in Settings; restart required)</span>
-                    ) : (
-                      <code>
-                        {wsTransport?.listen}
-                        {wsTransport?.path}
-                      </code>
-                    )}
-                  </div>
-                  {(wsTransport?.endpoints || []).map((ep) => (
-                    <div className="popover-endpoint" key={ep.url}>
-                      <div className="popover-endpoint-head">
-                        <span className="endpoint-label">{SCOPE_LABELS[ep.scope] ?? ep.scope}</span>
-                        <code>{ep.url}</code>
-                      </div>
-                      <small>{SCOPE_HINTS[ep.scope] ?? ''}</small>
-                    </div>
-                  ))}
-                </div>
-                <div className="popover-section">
-                  <div className="popover-row">
-                    <span>MQTT v5 broker</span>
-                    {mqttDisabled ? (
-                      <span className="popover-muted">Disabled (enable in Settings; restart required)</span>
-                    ) : (
-                      <code>{mqttTransport?.listen}</code>
-                    )}
-                  </div>
-                  {!mqttDisabled && mqttTransport?.topic && (
+                {transportSections.map((sec) => (
+                  <div className="popover-section" key={sec.key}>
                     <div className="popover-row">
-                      <span>Controller topic</span>
-                      <code>{mqttTransport.topic}</code>
+                      <span>{sec.title}</span>
+                      {sec.disabled ? (
+                        <span className="popover-muted">Disabled (enable in Settings; restart required)</span>
+                      ) : (
+                        <code>
+                          {sec.transport?.listen}
+                          {sec.transport?.path}
+                        </code>
+                      )}
                     </div>
-                  )}
-                  {(mqttTransport?.endpoints || []).map((ep) => (
-                    <div className="popover-endpoint" key={ep.url}>
-                      <div className="popover-endpoint-head">
-                        <span className="endpoint-label">{SCOPE_LABELS[ep.scope] ?? ep.scope}</span>
-                        <code>{ep.url}</code>
+                    {!sec.disabled && sec.transport?.topic && (
+                      <div className="popover-row">
+                        <span>Controller topic</span>
+                        <code>{sec.transport.topic}</code>
                       </div>
-                      <small>{SCOPE_HINTS[ep.scope] ?? ''}</small>
-                    </div>
-                  ))}
-                </div>
+                    )}
+                    {(sec.transport?.endpoints || []).map((ep) => (
+                      <div className="popover-endpoint" key={ep.url}>
+                        <div className="popover-endpoint-head">
+                          <span className="endpoint-label">{SCOPE_LABELS[ep.scope] ?? ep.scope}</span>
+                          <code>{ep.url}</code>
+                        </div>
+                        <small>{SCOPE_HINTS[ep.scope] ?? ''}</small>
+                      </div>
+                    ))}
+                  </div>
+                ))}
               </div>
             )}
           </div>
@@ -967,8 +1140,8 @@ export default function App() {
             <div className="empty-box">
               <p>No devices connected yet.</p>
               <p>
-                Waiting for the built-in Mock Agent to connect over WS or MQTT, or configure the Agent to reach the WS
-                URL or MQTT broker (click Controller EID at the top right).
+                Waiting for the built-in Mock Agent to connect over WebSocket or MQTT, or configure the Agent to reach
+                the WebSocket URL or MQTT broker (click Controller EID at the top right).
               </p>
             </div>
           ) : (
@@ -990,7 +1163,7 @@ export default function App() {
                   </div>
                   <div className="device-status">
                     <span className="status-item">
-                      <span className="status-label">{connLabel(d.conn_type)}</span>
+                      <span className="status-label">{connLabel(d.conn_type, d.secure)}</span>
                       <span className={`pill ${d.long_conn_status ? 'ok' : 'err'}`}>
                         {d.long_conn_status ? 'Connected' : 'Disconnected'}
                       </span>
@@ -1031,7 +1204,7 @@ export default function App() {
                   </div>
                   <div className="device-header-meta">
                     <span className="status-item">
-                      <span className="status-label">{connLabel(selected.conn_type)}</span>
+                      <span className="status-label">{connLabel(selected.conn_type, selected.secure)}</span>
                       <span className={`pill ${selected.long_conn_status ? 'ok' : 'err'}`}>
                         {selected.long_conn_status ? 'Connected' : 'Disconnected'}
                       </span>
@@ -1105,7 +1278,7 @@ export default function App() {
                   />
                   <div className="send-row">
                     <span className="send-hint">
-                      Sent over <code>no_session_context</code> via <code>{selected.conn_type}</code> to{' '}
+                      Sent over <code>no_session_context</code> via <code>{connLabel(selected.conn_type, selected.secure)}</code> to{' '}
                       <code>{selected.endpoint_id}</code>
                     </span>
                     <div className="send-actions">
@@ -1694,7 +1867,7 @@ export default function App() {
               </section>
 
               <section className="card settings-card">
-                <h3>WebSocket Transport (ws)</h3>
+                <h3>WebSocket Transport</h3>
                 <p className="settings-desc">
                   Saved to <code>config.yaml</code> and applied after <strong>restarting uspdesk</strong>; Agent
                   access URLs and ports change after restart.
@@ -1720,11 +1893,11 @@ export default function App() {
                           value={wsForm.listen}
                           onChange={(e) => updateWS({ listen: e.target.value })}
                           spellCheck={false}
-                          placeholder="0.0.0.0:8090"
+                          placeholder="0.0.0.0:80"
                         />
                       </label>
                       <label className="field">
-                        <span>WS path</span>
+                        <span>Path</span>
                         <input
                           className="text-input mono"
                           value={wsForm.path}
@@ -1767,7 +1940,7 @@ export default function App() {
                     </div>
                     <div className="ws-actions">
                       <button className="btn primary" disabled={savingWS} onClick={() => void saveWS()}>
-                        {savingWS ? 'Saving...' : 'Save WS config'}
+                        {savingWS ? 'Saving...' : 'Save websocket config'}
                       </button>
                     </div>
                   </>
@@ -1777,8 +1950,96 @@ export default function App() {
                 {wsMsg && <div className={`inline-msg ${wsMsg.kind}`}>{wsMsg.text}</div>}
               </section>
 
+
               <section className="card settings-card">
-                <h3>MQTT 5 Transport (mqtt)</h3>
+                <h3>WebSocket Transport (secure)</h3>
+                <p className="settings-desc">
+                  WebSocket over TLS with the same USP subprotocol and session policy. Saved to <code>config.yaml</code>{' '}
+                  and applied after <strong>restarting uspdesk</strong>.
+                </p>
+                {wssForm ? (
+                  <>
+                    <div className="ws-form-grid">
+                      <label className="field">
+                        <span>Enabled</span>
+                        <span className="checkbox-row">
+                          <input
+                            type="checkbox"
+                            checked={wssForm.enabled}
+                            onChange={(e) => updateWSS({ enabled: e.target.checked })}
+                          />
+                          {wssForm.enabled ? 'Enabled' : 'Disabled'}
+                        </span>
+                      </label>
+                      <label className="field">
+                        <span>Listen address (host:port)</span>
+                        <input
+                          className="text-input mono"
+                          value={wssForm.listen}
+                          onChange={(e) => updateWSS({ listen: e.target.value })}
+                          spellCheck={false}
+                          placeholder="0.0.0.0:443"
+                        />
+                      </label>
+                      <label className="field">
+                        <span>Path</span>
+                        <input
+                          className="text-input mono"
+                          value={wssForm.path}
+                          onChange={(e) => updateWSS({ path: e.target.value })}
+                          spellCheck={false}
+                          placeholder="/usp"
+                        />
+                      </label>
+                      <label className="field">
+                        <span>Ping interval (s)</span>
+                        <input
+                          className="text-input mono"
+                          type="number"
+                          min={1}
+                          value={wssForm.ping_interval_seconds}
+                          onChange={(e) => updateWSS({ ping_interval_seconds: Number(e.target.value) })}
+                        />
+                      </label>
+                      <label className="field">
+                        <span>Pong timeout (s)</span>
+                        <input
+                          className="text-input mono"
+                          type="number"
+                          min={1}
+                          value={wssForm.pong_timeout_seconds}
+                          onChange={(e) => updateWSS({ pong_timeout_seconds: Number(e.target.value) })}
+                        />
+                      </label>
+                      <label className="field">
+                        <span>Single-session policy</span>
+                        <select
+                          className="text-input"
+                          value={wssForm.single_session_policy}
+                          onChange={(e) => updateWSS({ single_session_policy: e.target.value })}
+                        >
+                          <option value="replace">replace - new connection replaces the old one</option>
+                          <option value="reject">reject - reject the new connection</option>
+                        </select>
+                      </label>
+                    </div>
+                    <div className="ws-form-grid">
+                      <TLSFields value={wssForm.tls} onChange={updateWSSTLS} />
+                    </div>
+                    <div className="ws-actions">
+                      <button className="btn primary" disabled={savingWSS} onClick={() => void saveWSS()}>
+                        {savingWSS ? 'Saving...' : 'Save websocket(secure) config'}
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <div className="empty-inline">Loading config.yaml...</div>
+                )}
+                {wssMsg && <div className={`inline-msg ${wssMsg.kind}`}>{wssMsg.text}</div>}
+              </section>
+
+              <section className="card settings-card">
+                <h3>MQTT 5 Transport</h3>
                 <p className="settings-desc">
                   Runs the embedded MQTT v5 broker and the controller MQTT client. Saved to <code>config.yaml</code>{' '}
                   and applied after <strong>restarting uspdesk</strong>; Agent broker endpoints and topics change
@@ -1832,7 +2093,7 @@ export default function App() {
                     </div>
                     <div className="ws-actions">
                       <button className="btn primary" disabled={savingMQTT} onClick={() => void saveMQTT()}>
-                        {savingMQTT ? 'Saving...' : 'Save MQTT config'}
+                        {savingMQTT ? 'Saving...' : 'Save mqtt config'}
                       </button>
                     </div>
                   </>
@@ -1840,6 +2101,74 @@ export default function App() {
                   <div className="empty-inline">Loading config.yaml...</div>
                 )}
                 {mqttMsg && <div className={`inline-msg ${mqttMsg.kind}`}>{mqttMsg.text}</div>}
+              </section>
+
+
+              <section className="card settings-card">
+                <h3>MQTT 5 Transport (secure)</h3>
+                <p className="settings-desc">
+                  Embedded MQTT v5 broker listening with TLS. Saved to <code>config.yaml</code> and applied after{' '}
+                  <strong>restarting uspdesk</strong>; Agent broker endpoints and topics change after restart.
+                </p>
+                {mqttsForm ? (
+                  <>
+                    <div className="ws-form-grid">
+                      <label className="field">
+                        <span>Enabled</span>
+                        <span className="checkbox-row">
+                          <input
+                            type="checkbox"
+                            checked={mqttsForm.enabled}
+                            onChange={(e) => updateMQTTS({ enabled: e.target.checked })}
+                          />
+                          {mqttsForm.enabled ? 'Enabled' : 'Disabled'}
+                        </span>
+                      </label>
+                      <label className="field">
+                        <span>Broker listen address (host:port)</span>
+                        <input
+                          className="text-input mono"
+                          value={mqttsForm.listen}
+                          onChange={(e) => updateMQTTS({ listen: e.target.value })}
+                          spellCheck={false}
+                          placeholder="0.0.0.0:8883"
+                        />
+                      </label>
+                      <label className="field">
+                        <span>Controller topic</span>
+                        <input
+                          className="text-input mono"
+                          value={mqttsTransport?.topic ?? ''}
+                          disabled
+                          spellCheck={false}
+                          placeholder="usp/controller"
+                          title="Controller topic is fixed and cannot be modified"
+                        />
+                      </label>
+                      <label className="field">
+                        <span>Keepalive (s)</span>
+                        <input
+                          className="text-input mono"
+                          type="number"
+                          min={1}
+                          value={mqttsForm.keepalive_seconds}
+                          onChange={(e) => updateMQTTS({ keepalive_seconds: Number(e.target.value) })}
+                        />
+                      </label>
+                    </div>
+                    <div className="ws-form-grid">
+                      <TLSFields value={mqttsForm.tls} onChange={updateMQTTSTLS} />
+                    </div>
+                    <div className="ws-actions">
+                      <button className="btn primary" disabled={savingMQTTS} onClick={() => void saveMQTTS()}>
+                        {savingMQTTS ? 'Saving...' : 'Save mqtt(secure) config'}
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <div className="empty-inline">Loading config.yaml...</div>
+                )}
+                {mqttsMsg && <div className={`inline-msg ${mqttsMsg.kind}`}>{mqttsMsg.text}</div>}
               </section>
 
               <div className="path-hint">

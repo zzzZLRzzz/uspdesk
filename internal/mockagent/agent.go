@@ -2,6 +2,7 @@ package mockagent
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -27,6 +28,7 @@ type Options struct {
 	EndpointID     string
 	Logger         *slog.Logger
 	ReconnectDelay time.Duration
+	TLSConfig      *tls.Config
 }
 
 // Agent is an independent mock USP Agent that connects over a real WebSocket.
@@ -77,9 +79,13 @@ func (a *Agent) loop(ctx context.Context) {
 
 func (a *Agent) runOnce(ctx context.Context) error {
 	dialCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	httpClient := dialHTTPClient
+	if a.opts.TLSConfig != nil {
+		httpClient = &http.Client{Transport: &http.Transport{Proxy: nil, TLSClientConfig: a.opts.TLSConfig}}
+	}
 	conn, resp, err := websocket.Dial(dialCtx, a.opts.URL, &websocket.DialOptions{
 		Subprotocols: []string{agentSubprotocol},
-		HTTPClient:   dialHTTPClient,
+		HTTPClient:   httpClient,
 	})
 	cancel()
 	if err != nil {

@@ -64,7 +64,7 @@ func mqttConnWithPolicy(id string, policy entity.SessionPolicy) entity.ConnInfo 
 func newServiceWithTransport(ft transport.Transport) *usp.Service {
 	registry := transport.NewRegistry()
 	if ft != nil {
-		registry.Register(entity.ConnTypeMQTT, ft)
+		registry.Register(entity.TransportID{Type: entity.ConnTypeMQTT}, ft)
 	}
 	return usp.New(testControllerID, usp.Options{
 		Logger:     discardLogger(),

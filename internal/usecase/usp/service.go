@@ -75,8 +75,9 @@ func (s *Service) OnClose(conn entity.ConnInfo, err error) {
 	deviceID, known := s.sessions.RemoveConn(conn.Ref())
 	if known && deviceID != "" {
 		key := entity.SessionKey{ConnType: conn.Type, EndpointID: deviceID}
-		if st, ok := s.sessions.GetSession(key); ok && st.ConnID == conn.ID {
+		if st, ok := s.sessions.GetSession(key); ok && st.ConnID == conn.ID && st.Secure == conn.Secure {
 			st.ConnID = ""
+			st.Secure = false
 			st.ReplyTopic = ""
 			st.MTPConnStatus = false
 			st.ConnectedAt = time.Time{}
@@ -102,6 +103,7 @@ func (s *Service) ListDevices() []entity.Device {
 			dto := entity.Device{
 				EndpointID:    st.EndpointID,
 				ConnType:      ct,
+				Secure:        st.Secure,
 				MTPConnStatus: st.MTPConnStatus,
 				RemoteAddr:    st.RemoteAddr,
 				SessionMode:   st.SessionMode,
@@ -112,7 +114,8 @@ func (s *Service) ListDevices() []entity.Device {
 				dto.ConnectedAt = &t
 			}
 			if st.ConnID != "" {
-				if bound, known := s.sessions.ConnEndpoint(entity.ConnRef{Type: ct, ID: st.ConnID}); known && bound == st.EndpointID {
+				ref := entity.ConnRef{Type: ct, Secure: st.Secure, ID: st.ConnID}
+				if bound, known := s.sessions.ConnEndpoint(ref); known && bound == st.EndpointID {
 					dto.LongConnStatus = true
 				}
 			}
@@ -158,8 +161,8 @@ func (s *Service) otherMTPMapHas(ct entity.ConnType, deviceID string) bool {
 	return false
 }
 
-func (s *Service) evict(connType entity.ConnType, target string, reason entity.CloseReason, detail string) {
+func (s *Service) evict(ref entity.ConnRef, target string, reason entity.CloseReason, detail string) {
 	if s.transports != nil {
-		s.transports.Evict(connType, target, reason, detail)
+		s.transports.Evict(ref, target, reason, detail)
 	}
 }

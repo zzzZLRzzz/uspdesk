@@ -50,7 +50,7 @@ func TestLoadOrCreateUsesConfiguredControllerID(t *testing.T) {
 	if cfg.Controller.EndpointID != "self::my-controller" {
 		t.Fatalf("configured controller id lost: %q", cfg.Controller.EndpointID)
 	}
-	if cfg.Server.Transports.WS.Listen != "0.0.0.0:8090" {
+	if cfg.Server.Transports.WS.Listen != "0.0.0.0:80" {
 		t.Fatalf("unspecified defaults lost: %+v", cfg.Server.Transports.WS)
 	}
 }

@@ -11,15 +11,15 @@ import (
 )
 
 // buildWSEndpoints derives the agent-facing URLs from the bound listener
-// address. It returns the endpoint list (loopback first) and the loopback URL
-// used by tests and the built-in mock agent.
-func buildWSEndpoints(addr net.Addr, path string) ([]entity.TransportEndpoint, string) {
+// address. scheme is "ws" or "wss". It returns the endpoint list (loopback
+// first) and the loopback URL used by tests and the built-in mock agent.
+func buildWSEndpoints(addr net.Addr, path, scheme string) ([]entity.TransportEndpoint, string) {
 	host, port, err := net.SplitHostPort(addr.String())
 	if err != nil {
 		return nil, ""
 	}
 	urlFor := func(h string) string {
-		return "ws://" + net.JoinHostPort(h, port) + path
+		return scheme + "://" + net.JoinHostPort(h, port) + path
 	}
 	switch host {
 	case "", "0.0.0.0", "::":
@@ -73,14 +73,15 @@ func nextMockEndpointID(base string) string {
 	return prefix + instance
 }
 
-// buildMQTTEndpoints derives broker URLs from the bound MQTT listener address.
-func buildMQTTEndpoints(addr string) []entity.TransportEndpoint {
+// buildMQTTEndpoints derives broker URLs from the bound MQTT listener
+// address. scheme is "mqtt" or "mqtts".
+func buildMQTTEndpoints(addr, scheme string) []entity.TransportEndpoint {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil
 	}
 	urlFor := func(h string) string {
-		return "mqtt://" + net.JoinHostPort(h, port)
+		return scheme + "://" + net.JoinHostPort(h, port)
 	}
 	switch host {
 	case "", "0.0.0.0", "::":
