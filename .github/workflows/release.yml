@@ -1,0 +1,74 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: ./web
+        run: npm ci --no-audit --no-fund
+
+      - name: Build frontend
+        working-directory: ./web
+        run: npm run build
+
+      - name: Resolve version from tag
+        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+
+      - name: Vet
+        run: make vet
+
+      - name: Run tests with race detector
+        run: go test -race ./...
+
+      - name: Build Linux binary and run smoke test
+        run: make smoke VERSION="$VERSION"
+
+      - name: Build Windows binary
+        run: make windows VERSION="$VERSION"
+
+      - name: Generate checksums
+        run: sha256sum dist/uspdesk-linux dist/uspdesk.exe > dist/SHA256SUMS
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" \
+              dist/uspdesk-linux \
+              dist/uspdesk.exe \
+              dist/SHA256SUMS \
+              --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              dist/uspdesk-linux \
+              dist/uspdesk.exe \
+              dist/SHA256SUMS \
+              --title "uspdesk $GITHUB_REF_NAME" \
+              --generate-notes
+          fi
