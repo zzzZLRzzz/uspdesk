@@ -21,6 +21,7 @@ type SessionKey struct {
 type Session struct {
 	EndpointID    string
 	ConnID        string // WS: WebSocket connection ID; MQTT: MQTT client ID
+	Secure        bool   // Connection belongs to the TLS transport (wss/mqtts)
 	ReplyTopic    string // MQTT: subscribed topic advertised in MQTTConnectRecord
 	MTPConnStatus bool
 	USPVersion    string

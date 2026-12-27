@@ -18,8 +18,8 @@ func TestSameEndpointHasIndependentSessionsPerTransport(t *testing.T) {
 	wsTransport := &fakeTransport{}
 	mqttTransport := &fakeTransport{}
 	registry := transport.NewRegistry()
-	registry.Register(entity.ConnTypeWS, wsTransport)
-	registry.Register(entity.ConnTypeMQTT, mqttTransport)
+	registry.Register(entity.TransportID{Type: entity.ConnTypeWS}, wsTransport)
+	registry.Register(entity.TransportID{Type: entity.ConnTypeMQTT}, mqttTransport)
 	svc := usp.New(testControllerID, usp.Options{
 		Logger:     discardLogger(),
 		Sessions:   memory.NewSessionStore(),

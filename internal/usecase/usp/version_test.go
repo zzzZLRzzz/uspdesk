@@ -46,7 +46,7 @@ func (t *captureTransport) Evict(string, entity.CloseReason, string) {}
 func connectPeer(t *testing.T, ctrl *usp.Service, registry *transport.Registry, peerID, version string) (entity.ConnInfo, *captureTransport) {
 	t.Helper()
 	cap := &captureTransport{sent: make(chan []byte, 8)}
-	registry.Register(entity.ConnTypeWS, cap)
+	registry.Register(entity.TransportID{Type: entity.ConnTypeWS}, cap)
 	conn := entity.ConnInfo{ID: "conn-1", Type: entity.ConnTypeWS, RemoteAddr: "127.0.0.1:1234"}
 	ctrl.OnOpen(conn)
 	rec := record.NewWebSocketConnect(testControllerID, peerID)

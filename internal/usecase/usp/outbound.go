@@ -38,7 +38,8 @@ func (s *Service) sendRecordLocked(connType entity.ConnType, st entity.Session, 
 	if s.transports == nil {
 		return errors.New("transport not registered: " + string(connType))
 	}
-	return s.transports.Send(connType, st.SendTarget(connType), b)
+	ref := entity.ConnRef{Type: connType, Secure: st.Secure, ID: st.ConnID}
+	return s.transports.Send(ref, st.SendTarget(connType), b)
 }
 
 // traceContent renders a record as JSON for the trace detail view. For

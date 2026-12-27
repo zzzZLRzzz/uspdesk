@@ -7,6 +7,7 @@ import "time"
 type Device struct {
 	EndpointID     string      `json:"endpoint_id"`
 	ConnType       ConnType    `json:"conn_type"`
+	Secure         bool        `json:"secure"`
 	LongConnStatus bool        `json:"long_conn_status"`
 	MTPConnStatus  bool        `json:"mtp_conn_status"`
 	RemoteAddr     string      `json:"remote_addr"`

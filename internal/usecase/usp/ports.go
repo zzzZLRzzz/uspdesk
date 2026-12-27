@@ -26,6 +26,6 @@ type HistoryStore interface {
 // transport-specific destination returned by Session.SendTarget for Send, and
 // the connection ID/client ID for Evict.
 type TransportGateway interface {
-	Send(connType entity.ConnType, target string, payload []byte) error
-	Evict(connType entity.ConnType, target string, reason entity.CloseReason, detail string)
+	Send(ref entity.ConnRef, target string, payload []byte) error
+	Evict(ref entity.ConnRef, target string, reason entity.CloseReason, detail string)
 }

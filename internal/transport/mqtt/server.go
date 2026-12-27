@@ -5,6 +5,7 @@ package mqtt
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -52,6 +53,11 @@ type Config struct {
 	Listen        string
 	KeepAlive     time.Duration
 	SessionPolicy entity.SessionPolicy
+	// TLS enables MQTT over TLS on the broker listener (mqtts).
+	TLS *tls.Config
+	// ClientTLS is used by the in-process controller client to reach the
+	// broker; required when TLS is set (loopback only).
+	ClientTLS *tls.Config
 }
 
 // ControllerTopic is the fixed topic Agents publish Records to.
@@ -78,6 +84,7 @@ type Server struct {
 	cancel           context.CancelFunc
 	broker           *broker.Server
 	ln               net.Listener
+	secure           bool
 	cm               *autopaho.ConnectionManager
 	keepAliveSeconds uint16
 	sessionPolicy    entity.SessionPolicy
@@ -112,6 +119,13 @@ func New(cfg Config, handler transport.Handler, log *slog.Logger) (*Server, erro
 	if err != nil {
 		return nil, fmt.Errorf("listen on mqtt broker address %s: %w", cfg.Listen, err)
 	}
+	secure := cfg.TLS != nil
+	if secure {
+		ln = tls.NewListener(ln, cfg.TLS)
+	}
+	if secure && cfg.ClientTLS == nil {
+		cfg.ClientTLS = &tls.Config{InsecureSkipVerify: true, MinVersion: cfg.TLS.MinVersion} //nolint:gosec // loopback-only internal client
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
@@ -121,6 +135,7 @@ func New(cfg Config, handler transport.Handler, log *slog.Logger) (*Server, erro
 		ctx:              ctx,
 		cancel:           cancel,
 		ln:               ln,
+		secure:           secure,
 		publishCh:        make(chan publishRequest, publishQueueSize),
 		keepAliveSeconds: keepAliveSeconds,
 		sessionPolicy:    cfg.SessionPolicy,
@@ -153,7 +168,11 @@ func New(cfg Config, handler transport.Handler, log *slog.Logger) (*Server, erro
 		}
 	}()
 
-	brokerURL, err := url.Parse("mqtt://" + dialAddress(ln.Addr().String()))
+	scheme := "mqtt"
+	if secure {
+		scheme = "mqtts"
+	}
+	brokerURL, err := url.Parse(scheme + "://" + dialAddress(ln.Addr().String()))
 	if err != nil {
 		_ = s.Close()
 		return nil, err
@@ -165,6 +184,7 @@ func New(cfg Config, handler transport.Handler, log *slog.Logger) (*Server, erro
 		SessionExpiryInterval:         0,
 		ConnectTimeout:                publishTimeout,
 		ReconnectBackoff:              autopaho.NewConstantBackoff(500 * time.Millisecond),
+		TlsCfg:                        cfg.ClientTLS,
 		ClientConfig: paho.ClientConfig{
 			ClientID: controllerClientID,
 		},
@@ -187,8 +207,15 @@ func New(cfg Config, handler transport.Handler, log *slog.Logger) (*Server, erro
 // Addr returns the bound broker listener address.
 func (s *Server) Addr() string { return s.ln.Addr().String() }
 
-// BrokerURL returns the loopback mqtt:// URL for clients on this host.
-func (s *Server) BrokerURL() string { return "mqtt://" + dialAddress(s.ln.Addr().String()) }
+// BrokerURL returns the loopback broker URL (mqtt:// or mqtts://) for
+// clients on this host.
+func (s *Server) BrokerURL() string {
+	scheme := "mqtt"
+	if s.secure {
+		scheme = "mqtts"
+	}
+	return scheme + "://" + dialAddress(s.ln.Addr().String())
+}
 
 // ControllerTopic returns the topic the controller receives Agent Records on.
 func (s *Server) ControllerTopic() string { return s.controllerTopic }

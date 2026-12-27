@@ -68,6 +68,22 @@ func (s *Service) UpdateWSTransport(next config.WSTransportConfig) (config.WSTra
 	return cfg.Server.Transports.WS, nil
 }
 
+// UpdateWSSTransport validates and persists WSS transport settings.
+func (s *Service) UpdateWSSTransport(next config.WSSTransportConfig) (config.WSSTransportConfig, error) {
+	cfg, err := s.repo.LoadOrCreate()
+	if err != nil {
+		return config.WSSTransportConfig{}, err
+	}
+	cfg.Server.Transports.WSS = next
+	if err := cfg.Validate(); err != nil {
+		return config.WSSTransportConfig{}, &entity.ValidationError{Message: err.Error()}
+	}
+	if err := s.repo.Save(cfg); err != nil {
+		return config.WSSTransportConfig{}, err
+	}
+	return cfg.Server.Transports.WSS, nil
+}
+
 // UpdateMQTTTransport validates and persists MQTT transport settings.
 func (s *Service) UpdateMQTTTransport(next config.MQTTTransportConfig) (config.MQTTTransportConfig, error) {
 	cfg, err := s.repo.LoadOrCreate()
@@ -82,4 +98,20 @@ func (s *Service) UpdateMQTTTransport(next config.MQTTTransportConfig) (config.M
 		return config.MQTTTransportConfig{}, err
 	}
 	return cfg.Server.Transports.MQTT, nil
+}
+
+// UpdateMQTTSTransport validates and persists MQTTS transport settings.
+func (s *Service) UpdateMQTTSTransport(next config.MQTTSTransportConfig) (config.MQTTSTransportConfig, error) {
+	cfg, err := s.repo.LoadOrCreate()
+	if err != nil {
+		return config.MQTTSTransportConfig{}, err
+	}
+	cfg.Server.Transports.MQTTS = next
+	if err := cfg.Validate(); err != nil {
+		return config.MQTTSTransportConfig{}, &entity.ValidationError{Message: err.Error()}
+	}
+	if err := s.repo.Save(cfg); err != nil {
+		return config.MQTTSTransportConfig{}, err
+	}
+	return cfg.Server.Transports.MQTTS, nil
 }

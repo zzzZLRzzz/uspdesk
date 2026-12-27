@@ -38,7 +38,7 @@ func newMQTTHarness(t *testing.T, policy string) (*mqttHarness, context.Context)
 	if err != nil {
 		t.Fatalf("mqtt transport: %v", err)
 	}
-	registry.Register(entity.ConnTypeMQTT, srv)
+	registry.Register(entity.TransportID{Type: entity.ConnTypeMQTT}, srv)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() {
 		cancel()

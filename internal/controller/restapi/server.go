@@ -32,7 +32,9 @@ type SettingsUsecase interface {
 	Identity() (string, error)
 	UpdateIdentity(endpointID string) (string, error)
 	UpdateWSTransport(next config.WSTransportConfig) (config.WSTransportConfig, error)
+	UpdateWSSTransport(next config.WSSTransportConfig) (config.WSSTransportConfig, error)
 	UpdateMQTTTransport(next config.MQTTTransportConfig) (config.MQTTTransportConfig, error)
+	UpdateMQTTSTransport(next config.MQTTSTransportConfig) (config.MQTTSTransportConfig, error)
 }
 
 // SystemUsecase exposes runtime status and logs.

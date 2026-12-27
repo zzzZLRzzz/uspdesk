@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -149,9 +148,6 @@ func normalizeInput(name, op, args string) (string, string, string, error) {
 	}
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(args), &obj); err != nil || obj == nil {
-		if err == nil {
-			err = errors.New("not an object")
-		}
 		return "", "", "", &entity.ValidationError{Message: "arguments must be a JSON object"}
 	}
 	// Validate with the same builder used when sending requests so invalid
