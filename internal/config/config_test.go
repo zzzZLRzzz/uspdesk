@@ -11,7 +11,7 @@ func TestDefaults(t *testing.T) {
 		t.Fatalf("controller id should default empty for auto-generation, got %q", cfg.Controller.EndpointID)
 	}
 	ws := cfg.Server.Transports.WS
-	if !ws.Enabled || ws.Listen != "0.0.0.0:80" || ws.Path != "/usp" || ws.PingIntervalSeconds != 20 || ws.PongTimeoutSeconds != 60 || ws.SingleSessionPolicy != "replace" {
+	if !ws.Enabled || ws.Listen != "0.0.0.0:8080" || ws.Path != "/usp" || ws.PingIntervalSeconds != 20 || ws.PongTimeoutSeconds != 60 || ws.SingleSessionPolicy != "replace" {
 		t.Fatalf("unexpected ws defaults: %+v", ws)
 	}
 	mqtt := cfg.Server.Transports.MQTT
@@ -19,7 +19,7 @@ func TestDefaults(t *testing.T) {
 		t.Fatalf("unexpected mqtt defaults: %+v", mqtt)
 	}
 	wss := cfg.Server.Transports.WSS
-	if !wss.Enabled || wss.Listen != "0.0.0.0:443" || wss.Path != "/usp" || wss.TLS.CertFile != "certs/server.crt" || wss.TLS.KeyFile != "certs/server.key" || wss.TLS.MinVersion != "1.2" {
+	if !wss.Enabled || wss.Listen != "0.0.0.0:8443" || wss.Path != "/usp" || wss.TLS.CertFile != "certs/server.crt" || wss.TLS.KeyFile != "certs/server.key" || wss.TLS.MinVersion != "1.2" {
 		t.Fatalf("unexpected wss defaults: %+v", wss)
 	}
 	mqtts := cfg.Server.Transports.MQTTS

@@ -16,7 +16,7 @@ Use cases:
 ## Features
 
 - Implements a TR-369 USP 1.5 Controller.
-- Connects to USP Agents over WebSocket: `ws://<host>:80/usp` (with the `v1.usp` subprotocol) and `wss://<host>:443/usp` are enabled by default.
+- Connects to USP Agents over WebSocket: `ws://<host>:8080/usp` (with the `v1.usp` subprotocol) and `wss://<host>:8443/usp` are enabled by default.
 - Runs an embedded MQTT v5 broker on both `mqtt://<host>:1883` and `mqtts://<host>:8883` by default, using `usp/<endpointID>/endpoint` as the Agent topic and `usp/controller` as the Controller topic.
 - Provides an embedded Web console for device debugging, supporting `Get`, `GetSupportedDM`, `GetInstances`, `GetSupportedProtocol`, `Set`, `Add`, `Delete` and `Operate`.
 - Includes four built-in Mock Agents (one each for ws, wss, mqtt and mqtts) for trying requests without real hardware.
@@ -36,8 +36,8 @@ dist\uspdesk.exe
 On startup uspdesk starts the local web UI, opens it in the browser, and enables all four transports by default. When the mock agent is enabled it launches four built-in Mock Agents (one per transport). Real Agents should connect to:
 
 ```text
-ws://<controller-host>:80/usp
-wss://<controller-host>:443/usp
+ws://<controller-host>:8080/usp
+wss://<controller-host>:8443/usp
 mqtt://<controller-host>:1883
 mqtts://<controller-host>:8883
 ```
@@ -45,6 +45,10 @@ mqtts://<controller-host>:8883
 WSS/MQTTS use `certs/server.crt` and `certs/server.key` under the data directory. A self-signed certificate is generated on first start if those files are missing; replace it with a trusted certificate for real devices.
 
 MQTT/MQTTS agents subscribe to `usp/<endpointID>/endpoint` and publish USP Records to `usp/controller`.
+
+The default listeners 8080/8443 and 1883/8883 are non-privileged, so uspdesk runs without sudo as a normal user.
+
+On WSL, when neither `xdg-open` nor `wslview` is available, uspdesk opens the default browser via Windows `explorer.exe`.
 
 Supported flags:
 

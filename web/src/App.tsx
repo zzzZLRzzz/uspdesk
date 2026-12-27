@@ -1893,7 +1893,7 @@ export default function App() {
                           value={wsForm.listen}
                           onChange={(e) => updateWS({ listen: e.target.value })}
                           spellCheck={false}
-                          placeholder="0.0.0.0:80"
+                          placeholder="0.0.0.0:8080"
                         />
                       </label>
                       <label className="field">
@@ -1978,7 +1978,7 @@ export default function App() {
                           value={wssForm.listen}
                           onChange={(e) => updateWSS({ listen: e.target.value })}
                           spellCheck={false}
-                          placeholder="0.0.0.0:443"
+                          placeholder="0.0.0.0:8443"
                         />
                       </label>
                       <label className="field">

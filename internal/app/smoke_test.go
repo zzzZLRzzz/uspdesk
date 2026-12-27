@@ -52,7 +52,7 @@ func TestSmoke(t *testing.T) {
 	defer output.Close()
 
 	// Bind the four transports on ephemeral loopback ports so the smoke test
-	// does not require privileges for the default ports 80/443.
+	// can run concurrently without depending on the default 8080/8443 listeners.
 	store := file.NewConfigStore(dataDir)
 	cfg, err := store.LoadOrCreate()
 	if err != nil {

@@ -20,8 +20,8 @@ type Config struct {
 
 // Default transport listeners.
 const (
-	DefaultWSListen    = "0.0.0.0:80"
-	DefaultWSSListen   = "0.0.0.0:443"
+	DefaultWSListen    = "0.0.0.0:8080"
+	DefaultWSSListen   = "0.0.0.0:8443"
 	DefaultMQTTListen  = "0.0.0.0:1883"
 	DefaultMQTTSListen = "0.0.0.0:8883"
 )
