@@ -122,8 +122,9 @@ func (s *Service) ListDevices() []entity.Device {
 			out = append(out, dto)
 		}
 	}
-	appendStates(entity.ConnTypeWS)
-	appendStates(entity.ConnTypeMQTT)
+	for _, ct := range entity.AllConnTypes() {
+		appendStates(ct)
+	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].MTPConnStatus != out[j].MTPConnStatus {
 			return out[i].MTPConnStatus
@@ -150,7 +151,7 @@ func (s *Service) Trace(limit int) []entity.TraceEntry {
 // otherMTPMapHas reports whether deviceID has a session on a transport other
 // than ct.
 func (s *Service) otherMTPMapHas(ct entity.ConnType, deviceID string) bool {
-	for _, other := range []entity.ConnType{entity.ConnTypeWS, entity.ConnTypeMQTT} {
+	for _, other := range entity.AllConnTypes() {
 		if other == ct {
 			continue
 		}

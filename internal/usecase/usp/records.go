@@ -93,32 +93,64 @@ func (s *Service) OnRecord(conn entity.ConnInfo, rec *pb.Record, raw []byte) {
 	s.mu.Unlock()
 }
 
+// handleWSConnectLocked binds a WebSocket connection to the endpoint advertised
+// in its WebSocketConnect record. Caller must hold s.mu.
 func (s *Service) handleWSConnectLocked(conn entity.ConnInfo, rec *pb.Record) {
+	st, ok := s.bindEndpointLocked(conn, rec, "")
+	if !ok {
+		return
+	}
+	s.log.Info(fmt.Sprintf("device %s connected over %s, secure=%t, remote=%s, conn=%s, record_version=%s", rec.FromId, conn.Type, conn.Secure, st.RemoteAddr, conn.ID, rec.Version))
+}
+
+// handleMQTTConnectLocked validates the MQTT reply topic and binds the client
+// to the endpoint advertised in its MQTTConnect record. Caller must hold s.mu.
+func (s *Service) handleMQTTConnectLocked(conn entity.ConnInfo, rec *pb.Record, mqttConnect *pb.MQTTConnectRecord) {
+	replyTopic := mqttConnect.GetSubscribedTopic()
+	if replyTopic == "" || strings.ContainsAny(replyTopic, "+#") {
+		s.log.Warn("ignoring mqtt_connect with invalid subscribed_topic", "device", rec.FromId, "topic", replyTopic)
+		return
+	}
+	st, ok := s.bindEndpointLocked(conn, rec, replyTopic)
+	if !ok {
+		return
+	}
+	s.log.Info(fmt.Sprintf("device %s connected over %s, secure=%t, remote=%s, client_id=%s, topic=%s, record_version=%s", rec.FromId, conn.Type, conn.Secure, st.RemoteAddr, conn.ID, replyTopic, rec.Version))
+}
+
+// bindEndpointLocked binds rec.FromId to conn and (re)establishes its MTP
+// session. It holds the logic shared by every MTP: endpoint-ID change
+// rejection, single-session replace/reject policy, pending request cleanup and
+// session persistence. replyTarget is the transport reply destination
+// advertised in the connect record (e.g. the MQTT subscribed topic); pass ""
+// when the transport replies over the same connection. Caller must hold s.mu
+// and log transport-specific details when it returns true.
+func (s *Service) bindEndpointLocked(conn entity.ConnInfo, rec *pb.Record, replyTarget string) (entity.Session, bool) {
 	fromID := rec.FromId
 	ref := conn.Ref()
 	bound, known := s.sessions.ConnEndpoint(ref)
 	if !known {
-		return
+		return entity.Session{}, false
 	}
 	if bound != "" && bound != fromID {
-		s.log.Warn("endpoint id changed on an existing connection; closing", "old", bound, "new", fromID)
+		s.log.Warn("endpoint id changed on an existing connection; closing", "old", bound, "new", fromID, "conn_type", conn.Type)
 		s.sessions.RemoveConn(ref)
-		s.evict(conn.Ref(), conn.ID, entity.ClosePolicyViolation, "endpoint id changed on connection")
-		return
+		s.evict(ref, conn.ID, entity.ClosePolicyViolation, "endpoint id changed on connection")
+		return entity.Session{}, false
 	}
 	key := entity.SessionKey{ConnType: conn.Type, EndpointID: fromID}
 	st, hasSession := s.sessions.GetSession(key)
 	if hasSession && st.ConnID != "" && (st.ConnID != conn.ID || st.Secure != conn.Secure) {
 		if conn.SessionPolicy == entity.SessionPolicyReject {
-			s.log.Warn("rejecting new connection: endpoint already connected", "device", fromID, "existing_conn", st.ConnID, "new_conn", conn.ID)
+			s.log.Warn("rejecting new connection: endpoint already connected", "device", fromID, "existing_conn", st.ConnID, "new_conn", conn.ID, "conn_type", conn.Type)
 			s.sessions.RemoveConn(ref)
-			s.evict(conn.Ref(), conn.ID, entity.ClosePolicyViolation, "endpoint already connected")
-			return
+			s.evict(ref, conn.ID, entity.ClosePolicyViolation, "endpoint already connected")
+			return entity.Session{}, false
 		}
 		oldConnID := st.ConnID
 		oldRef := entity.ConnRef{Type: conn.Type, Secure: st.Secure, ID: oldConnID}
 		s.sessions.RemoveConn(oldRef)
-		s.log.Info("replacing existing connection for endpoint", "device", fromID, "old_conn", oldConnID, "old_secure", st.Secure, "new_conn", conn.ID, "new_secure", conn.Secure)
+		s.log.Info("replacing existing connection for endpoint", "device", fromID, "old_conn", oldConnID, "old_secure", st.Secure, "new_conn", conn.ID, "new_secure", conn.Secure, "conn_type", conn.Type)
 		s.evict(oldRef, oldConnID, entity.CloseNormal, "replaced by new connection")
 		s.failPendingLocked(conn.Type, fromID, pendingResult{err: errors.New("device reconnected"), status: "disconnected"})
 	}
@@ -128,63 +160,16 @@ func (s *Service) handleWSConnectLocked(conn entity.ConnInfo, rec *pb.Record) {
 	s.sessions.SetConnEndpoint(ref, fromID)
 	st.ConnID = conn.ID
 	st.Secure = conn.Secure
+	if replyTarget != "" {
+		st.ReplyTopic = replyTarget
+	}
 	st.MTPConnStatus = true
 	st.USPVersion = rec.Version
 	st.RemoteAddr = conn.RemoteAddr
 	st.ConnectedAt = time.Now()
 	st.SessionMode = entity.SessionModeNoSessionContext
 	s.sessions.PutSession(key, st)
-	s.log.Info(fmt.Sprintf("device %s connected over %s, secure=%t, remote=%s, conn=%s, record_version=%s", fromID, conn.Type, conn.Secure, st.RemoteAddr, conn.ID, rec.Version))
-}
-
-func (s *Service) handleMQTTConnectLocked(conn entity.ConnInfo, rec *pb.Record, mqttConnect *pb.MQTTConnectRecord) {
-	fromID := rec.FromId
-	replyTopic := mqttConnect.GetSubscribedTopic()
-	if replyTopic == "" || strings.ContainsAny(replyTopic, "+#") {
-		s.log.Warn("ignoring mqtt_connect with invalid subscribed_topic", "device", fromID, "topic", replyTopic)
-		return
-	}
-	ref := conn.Ref()
-	bound, known := s.sessions.ConnEndpoint(ref)
-	if !known {
-		return
-	}
-	if bound != "" && bound != fromID {
-		s.log.Warn("endpoint id changed on an existing MQTT client; evicting", "old", bound, "new", fromID, "client_id", conn.ID)
-		s.sessions.RemoveConn(ref)
-		s.evict(conn.Ref(), conn.ID, entity.ClosePolicyViolation, "endpoint id changed on connection")
-		return
-	}
-	key := entity.SessionKey{ConnType: conn.Type, EndpointID: fromID}
-	st, hasSession := s.sessions.GetSession(key)
-	if hasSession && st.ConnID != "" && (st.ConnID != conn.ID || st.Secure != conn.Secure) {
-		if conn.SessionPolicy == entity.SessionPolicyReject {
-			s.log.Warn("rejecting new MQTT connection: endpoint already connected", "device", fromID, "existing_client", st.ConnID, "new_client", conn.ID)
-			s.sessions.RemoveConn(ref)
-			s.evict(conn.Ref(), conn.ID, entity.ClosePolicyViolation, "endpoint already connected")
-			return
-		}
-		oldClientID := st.ConnID
-		oldRef := entity.ConnRef{Type: conn.Type, Secure: st.Secure, ID: oldClientID}
-		s.sessions.RemoveConn(oldRef)
-		s.log.Info("replacing existing MQTT connection for endpoint", "device", fromID, "old_client", oldClientID, "old_secure", st.Secure, "new_client", conn.ID, "new_secure", conn.Secure)
-		s.evict(oldRef, oldClientID, entity.CloseNormal, "replaced by new connection")
-		s.failPendingLocked(conn.Type, fromID, pendingResult{err: errors.New("device reconnected"), status: "disconnected"})
-	}
-	if !hasSession {
-		st = entity.Session{EndpointID: fromID}
-	}
-	s.sessions.SetConnEndpoint(ref, fromID)
-	st.ConnID = conn.ID
-	st.Secure = conn.Secure
-	st.ReplyTopic = replyTopic
-	st.MTPConnStatus = true
-	st.USPVersion = rec.Version
-	st.RemoteAddr = conn.RemoteAddr
-	st.ConnectedAt = time.Now()
-	st.SessionMode = entity.SessionModeNoSessionContext
-	s.sessions.PutSession(key, st)
-	s.log.Info(fmt.Sprintf("device %s connected over %s, secure=%t, remote=%s, client_id=%s, topic=%s, record_version=%s", fromID, conn.Type, conn.Secure, st.RemoteAddr, conn.ID, replyTopic, rec.Version))
+	return st, true
 }
 
 func (s *Service) handleDisconnectLocked(conn entity.ConnInfo, fromID, reason string, reasonCode uint32) {

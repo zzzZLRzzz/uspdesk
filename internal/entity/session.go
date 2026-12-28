@@ -33,7 +33,7 @@ type Session struct {
 // SendTarget returns the transport-specific address used to publish records
 // to this session: the subscribed topic for MQTT, the connection ID for WS.
 func (s *Session) SendTarget(connType ConnType) string {
-	if connType == ConnTypeMQTT {
+	if connType.RequiresReplyDestination() {
 		return s.ReplyTopic
 	}
 	return s.ConnID

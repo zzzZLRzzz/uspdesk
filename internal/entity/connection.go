@@ -10,6 +10,30 @@ const (
 	ConnTypeMQTT ConnType = "mqtt"
 )
 
+// AllConnTypes returns every supported MTP family in stable display order.
+// Callers that iterate transports or validate a ConnType should use this
+// instead of hardcoding the list, so a new MTP is enabled in one place.
+func AllConnTypes() []ConnType {
+	return []ConnType{ConnTypeWS, ConnTypeMQTT}
+}
+
+// IsValidConnType reports whether ct is a supported MTP family.
+func IsValidConnType(ct ConnType) bool {
+	for _, known := range AllConnTypes() {
+		if ct == known {
+			return true
+		}
+	}
+	return false
+}
+
+// RequiresReplyDestination reports whether the transport addresses an Agent
+// through a reply destination advertised in its connect record (MQTT topic,
+// later STOMP destination) instead of the connection ID.
+func (ct ConnType) RequiresReplyDestination() bool {
+	return ct == ConnTypeMQTT
+}
+
 // TransportID identifies a concrete transport server instance. Type is the
 // MTP family used by sessions and the API; Secure selects the plain or TLS
 // listener (ws/wss, mqtt/mqtts).

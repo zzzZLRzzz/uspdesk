@@ -49,7 +49,7 @@ func (s *Service) SendRequest(ctx context.Context, connType entity.ConnType, dev
 	if timeout > MaxTimeout {
 		timeout = MaxTimeout
 	}
-	if connType != entity.ConnTypeWS && connType != entity.ConnTypeMQTT {
+	if !entity.IsValidConnType(connType) {
 		return nil, &entity.RequestError{Status: 400, Message: "unsupported transport: " + string(connType)}
 	}
 	msgID := s.nextMsgID()
@@ -69,9 +69,9 @@ func (s *Service) SendRequest(ctx context.Context, connType entity.ConnType, dev
 		s.mu.Unlock()
 		return nil, &entity.RequestError{Status: 409, Message: "device is not connected"}
 	}
-	if connType == entity.ConnTypeMQTT && st.ReplyTopic == "" {
+	if connType.RequiresReplyDestination() && st.ReplyTopic == "" {
 		s.mu.Unlock()
-		return nil, &entity.RequestError{Status: 409, Message: "device has no MQTT reply topic"}
+		return nil, &entity.RequestError{Status: 409, Message: "device has no " + string(connType) + " reply destination"}
 	}
 	version := s.outboundVersionLocked(st)
 	reqMsg, op, err := msg.BuildRequest(opStr, args, msgID, version)
