@@ -15,10 +15,12 @@ type SessionStore interface {
 }
 
 // HistoryStore stores recent request history and record trace entries.
+// Publish methods enqueue without blocking and may return an error when the
+// queue is full or the store is closed.
 type HistoryStore interface {
-	AddHistory(e entity.HistoryEntry)
+	PublishHistory(e entity.HistoryEntry) error
 	ListHistory(limit int) []entity.HistoryEntry
-	AddTrace(e entity.TraceEntry)
+	PublishTrace(e entity.TraceEntry) error
 	ListTrace(limit int) []entity.TraceEntry
 }
 

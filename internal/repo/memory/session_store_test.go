@@ -32,8 +32,11 @@ func TestSessionStoreSeparatesTransportSessions(t *testing.T) {
 
 func TestHistoryStoreRingOrderAndLimit(t *testing.T) {
 	s := NewHistoryStore()
+	defer func() { _ = s.Close() }()
 	for i := 0; i < 3; i++ {
-		s.AddHistory(entity.HistoryEntry{ID: string(rune('a' + i))})
+		if err := s.PublishHistory(entity.HistoryEntry{ID: string(rune('a' + i))}); err != nil {
+			t.Fatalf("PublishHistory: %v", err)
+		}
 	}
 	got := s.ListHistory(2)
 	if len(got) != 2 || got[0].ID != "c" || got[1].ID != "b" {

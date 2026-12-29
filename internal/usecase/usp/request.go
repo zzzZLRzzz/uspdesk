@@ -98,11 +98,12 @@ func (s *Service) SendRequest(ctx context.Context, connType entity.ConnType, dev
 	s.pending[msgID] = pc
 	rec := record.NewNoSession(deviceID, s.endpointID, payload)
 	rec.Version = version
-	sendErr := s.sendRecordLocked(connType, st, rec)
+	outTrace, sendErr := s.sendRecordLocked(connType, st, rec)
 	if sendErr != nil {
 		delete(s.pending, msgID)
 	}
 	s.mu.Unlock()
+	s.addTrace(outTrace)
 
 	if sendErr != nil {
 		e := entity.HistoryEntry{
@@ -117,7 +118,9 @@ func (s *Service) SendRequest(ctx context.Context, connType entity.ConnType, dev
 			DurationMS:  time.Since(start).Milliseconds(),
 			CreatedAt:   time.Now(),
 		}
-		s.history.AddHistory(e)
+		if err := s.history.PublishHistory(e); err != nil {
+			s.log.Warn("failed to publish request history", "err", err, "device", deviceID)
+		}
 		return &e, nil
 	}
 
@@ -150,7 +153,9 @@ func (s *Service) SendRequest(ctx context.Context, connType entity.ConnType, dev
 	}
 
 	e := s.buildEntry(pc, res, time.Since(start))
-	s.history.AddHistory(*e)
+	if err := s.history.PublishHistory(*e); err != nil {
+		s.log.Warn("failed to publish request history", "err", err, "device", deviceID)
+	}
 	return e, nil
 }
 

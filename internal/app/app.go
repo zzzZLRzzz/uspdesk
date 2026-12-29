@@ -75,10 +75,12 @@ func Run(parent context.Context, opts RunOptions) error {
 	slog.SetDefault(logger)
 
 	registry := transport.NewRegistry()
+	historyStore := memory.NewHistoryStore()
+	defer func() { _ = historyStore.Close() }()
 	uspSvc := usp.New(cfg.Controller.EndpointID, usp.Options{
 		Logger:     logger,
 		Sessions:   memory.NewSessionStore(),
-		History:    memory.NewHistoryStore(),
+		History:    historyStore,
 		Transports: registry,
 	})
 

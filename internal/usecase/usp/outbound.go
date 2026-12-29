@@ -26,20 +26,21 @@ func (s *Service) outboundVersionLocked(st entity.Session) string {
 	return v
 }
 
-// sendRecordLocked marshals rec, adds it to the trace and hands it to the
-// transport. The destination is derived from the session binding. Caller
-// must hold s.mu.
-func (s *Service) sendRecordLocked(connType entity.ConnType, st entity.Session, rec *pb.Record) error {
+// sendRecordLocked marshals rec and hands it to the transport. The destination
+// is derived from the session binding. It returns the trace item for the
+// outbound record instead of storing it, so the caller can render and store
+// the trace after releasing s.mu. Caller must hold s.mu.
+func (s *Service) sendRecordLocked(connType entity.ConnType, st entity.Session, rec *pb.Record) (traceItem, error) {
 	b, err := proto.Marshal(rec)
 	if err != nil {
-		return err
+		return traceItem{}, err
 	}
-	s.traceAdd("out", st.ConnID, st.EndpointID, rec, len(b))
+	item := traceItem{direction: "out", connID: st.ConnID, deviceID: st.EndpointID, rec: rec, size: len(b)}
 	if s.transports == nil {
-		return errors.New("transport not registered: " + string(connType))
+		return item, errors.New("transport not registered: " + string(connType))
 	}
 	ref := entity.ConnRef{Type: connType, Secure: st.Secure, ID: st.ConnID}
-	return s.transports.Send(ref, st.SendTarget(connType), b)
+	return item, s.transports.Send(ref, st.SendTarget(connType), b)
 }
 
 // traceContent renders a record as JSON for the trace detail view. For
@@ -79,17 +80,36 @@ func traceContent(rec *pb.Record) string {
 	return msg.PrettyJSON(rec)
 }
 
-func (s *Service) traceAdd(direction, connID, deviceID string, rec *pb.Record, size int) {
-	s.history.AddTrace(entity.TraceEntry{
+// traceItem describes one record trace entry whose JSON rendering is deferred
+// until s.mu is released.
+type traceItem struct {
+	direction string
+	connID    string
+	deviceID  string
+	rec       *pb.Record
+	size      int
+}
+
+// addTrace renders and stores a trace entry. It must be called without s.mu
+// held: traceContent performs protobuf/JSON encoding that can be expensive for
+// large payloads. Publishing is non-blocking; a full queue drops the entry.
+func (s *Service) addTrace(item traceItem) {
+	if item.rec == nil {
+		return
+	}
+	err := s.history.PublishTrace(entity.TraceEntry{
 		ID:          s.traceSeq.Add(1),
 		Time:        time.Now(),
-		Direction:   direction,
-		ConnID:      connID,
-		DeviceID:    deviceID,
-		FromID:      rec.GetFromId(),
-		ToID:        rec.GetToId(),
-		RecordType:  record.RecordTypeName(rec),
-		Size:        size,
-		ContentJSON: traceContent(rec),
+		Direction:   item.direction,
+		ConnID:      item.connID,
+		DeviceID:    item.deviceID,
+		FromID:      item.rec.GetFromId(),
+		ToID:        item.rec.GetToId(),
+		RecordType:  record.RecordTypeName(item.rec),
+		Size:        item.size,
+		ContentJSON: traceContent(item.rec),
 	})
+	if err != nil {
+		s.log.Debug("failed to publish trace entry", "err", err, "device", item.deviceID)
+	}
 }

@@ -17,8 +17,8 @@ import (
 var errConnectionClosed = errors.New("device connection closed")
 
 func (s *Service) OnRecord(conn entity.ConnInfo, rec *pb.Record, raw []byte) {
-	// Trace every inbound record, including malformed or ignored ones, so the
-	// record log is complete for protocol debugging.
+	// Resolve the endpoint up front so trace entries for malformed or ignored
+	// records still carry the bound device ID when one exists.
 	s.mu.Lock()
 	deviceID, known := s.sessions.ConnEndpoint(conn.Ref())
 	if !known {
@@ -28,8 +28,12 @@ func (s *Service) OnRecord(conn entity.ConnInfo, rec *pb.Record, raw []byte) {
 	if deviceID == "" {
 		deviceID = rec.GetFromId()
 	}
-	s.traceAdd("in", conn.ID, deviceID, rec, len(raw))
 	s.mu.Unlock()
+
+	// Trace every inbound record, including malformed or ignored ones, so the
+	// record log is complete for protocol debugging. Rendering runs outside
+	// s.mu so large payloads do not block other sessions.
+	s.addTrace(traceItem{direction: "in", connID: conn.ID, deviceID: deviceID, rec: rec, size: len(raw)})
 
 	rtype := record.RecordTypeName(rec)
 	if err := record.ValidateEnvelope(rec); err != nil {
@@ -46,7 +50,7 @@ func (s *Service) OnRecord(conn entity.ConnInfo, rec *pb.Record, raw []byte) {
 		return
 	}
 	if toID != s.endpointID {
-		s.log.Debug("ignoring record addressed to another endpoint", "to_id", toID)
+		s.log.Warn("ignoring record addressed to another endpoint", "to_id", toID)
 		return
 	}
 	if err := entity.ValidateEndpointID(fromID); err != nil {
@@ -67,6 +71,7 @@ func (s *Service) OnRecord(conn entity.ConnInfo, rec *pb.Record, raw []byte) {
 			s.sessions.PutSession(key, st)
 		}
 	}
+	var outTrace traceItem
 	switch rt := rec.RecordType.(type) {
 	case *pb.Record_WebsocketConnect:
 		if conn.Type != entity.ConnTypeWS {
@@ -84,13 +89,14 @@ func (s *Service) OnRecord(conn entity.ConnInfo, rec *pb.Record, raw []byte) {
 		d := rt.Disconnect
 		s.handleDisconnectLocked(conn, fromID, d.GetReason(), d.GetReasonCode())
 	case *pb.Record_NoSessionContext:
-		s.handleNoSessionLocked(conn, fromID, rt.NoSessionContext.GetPayload())
+		outTrace = s.handleNoSessionLocked(conn, fromID, rt.NoSessionContext.GetPayload())
 	case *pb.Record_SessionContext:
 		s.log.Debug("session_context record ignored (not implemented)", "device", fromID)
 	default:
 		s.log.Debug("ignoring unsupported record type", "type", rtype, "device", fromID)
 	}
 	s.mu.Unlock()
+	s.addTrace(outTrace)
 }
 
 // handleWSConnectLocked binds a WebSocket connection to the endpoint advertised
@@ -212,37 +218,35 @@ func (s *Service) currentEndpointLocked(conn entity.ConnInfo) (string, entity.Se
 	return bound, st, true
 }
 
-func (s *Service) handleNoSessionLocked(conn entity.ConnInfo, fromID string, payload []byte) {
+func (s *Service) handleNoSessionLocked(conn entity.ConnInfo, fromID string, payload []byte) traceItem {
 	bound, st, ok := s.currentEndpointLocked(conn)
 	if !ok || bound != fromID {
 		s.log.Debug("ignoring no_session_context before connect", "device", fromID, "conn_type", conn.Type)
-		return
+		return traceItem{}
 	}
 	if len(payload) == 0 {
 		s.log.Debug("ignoring empty no_session_context payload", "device", fromID)
-		return
+		return traceItem{}
 	}
 	m := &pb.Msg{}
 	if err := proto.Unmarshal(payload, m); err != nil {
 		s.log.Warn("ignoring undecodable usp.Msg payload", "device", fromID, "err", err)
-		return
+		return traceItem{}
 	}
 	if m.Body == nil {
 		s.log.Debug("ignoring usp.Msg without body", "device", fromID)
-		return
+		return traceItem{}
 	}
 	switch b := m.Body.MsgBody.(type) {
 	case *pb.Body_Response, *pb.Body_Error:
 		s.completePendingLocked(m)
 	case *pb.Body_Request:
 		if b.Request != nil && b.Request.GetNotify() != nil {
-			s.handleNotifyLocked(conn.Type, st, m, b.Request.GetNotify())
-		} else {
-			s.log.Debug("ignoring inbound request from agent (not supported yet)", "device", fromID)
+			return s.handleNotifyLocked(conn.Type, st, m, b.Request.GetNotify())
 		}
-	default:
-		_ = b
+		s.log.Debug("ignoring inbound request from agent (not supported yet)", "device", fromID)
 	}
+	return traceItem{}
 }
 
 func (s *Service) completePendingLocked(m *pb.Msg) {
@@ -260,8 +264,10 @@ func (s *Service) completePendingLocked(m *pb.Msg) {
 }
 
 // handleNotifyLocked replies with NotifyResp when requested and logs the
-// notification. Caller must hold s.mu.
-func (s *Service) handleNotifyLocked(connType entity.ConnType, st entity.Session, reqMsg *pb.Msg, n *pb.Notify) {
+// notification. It returns the trace item for the NotifyResp record so the
+// caller can store it after releasing s.mu. Caller must hold s.mu.
+func (s *Service) handleNotifyLocked(connType entity.ConnType, st entity.Session, reqMsg *pb.Msg, n *pb.Notify) traceItem {
+	var outTrace traceItem
 	// Reply with NotifyResp when requested so compliant Agents do not retry.
 	if n.SendResp || n.GetOnBoardReq() != nil {
 		msgID := ""
@@ -278,10 +284,13 @@ func (s *Service) handleNotifyLocked(connType entity.ConnType, st entity.Session
 		if err == nil {
 			rec := record.NewNoSession(st.EndpointID, s.endpointID, payload)
 			rec.Version = s.outboundVersionLocked(st)
-			if err := s.sendRecordLocked(connType, st, rec); err != nil {
+			item, err := s.sendRecordLocked(connType, st, rec)
+			if err != nil {
 				s.log.Warn("failed to send NotifyResp", "device", st.EndpointID, "err", err)
 			}
+			outTrace = item
 		}
 	}
 	s.log.Debug("received notification", "device", st.EndpointID, "json", msg.PrettyJSON(reqMsg))
+	return outTrace
 }
