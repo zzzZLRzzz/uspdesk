@@ -174,6 +174,7 @@ interface TraceEntry {
   from_id?: string;
   to_id?: string;
   record_type: string;
+  message_type?: string;
   size: number;
   content_json?: string;
 }
@@ -309,7 +310,8 @@ function fullTime(iso?: string): string {
   if (!iso) return '-';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString('en-GB', { hour12: false });
+  const base = d.toLocaleString('en-GB', { hour12: false });
+  return `${base}.${String(d.getMilliseconds()).padStart(3, '0')}`;
 }
 
 function statusLabel(entry: HistoryEntry): string {
@@ -411,6 +413,8 @@ export default function App() {
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [trace, setTrace] = useState<TraceEntry[]>([]);
   const [recordDir, setRecordDir] = useState<'all' | 'in' | 'out'>('all');
+  const [recordTypeFilter, setRecordTypeFilter] = useState('all');
+  const [messageTypeFilter, setMessageTypeFilter] = useState('all');
   const [logs, setLogs] = useState<string[]>([]);
   const [logPath, setLogPath] = useState('');
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
@@ -977,7 +981,24 @@ export default function App() {
     { key: 'settings', label: 'Settings' },
   ];
 
-  const filteredTrace = recordDir === 'all' ? trace : trace.filter((t) => t.direction === recordDir);
+  const recordTypeOptions = Array.from(new Set(trace.map((t) => t.record_type).filter(Boolean))).sort();
+  if (recordTypeFilter !== 'all' && !recordTypeOptions.includes(recordTypeFilter)) {
+    recordTypeOptions.push(recordTypeFilter);
+    recordTypeOptions.sort();
+  }
+  const messageTypeOptions = Array.from(
+    new Set(trace.map((t) => t.message_type).filter((v): v is string => Boolean(v))),
+  ).sort();
+  if (messageTypeFilter !== 'all' && !messageTypeOptions.includes(messageTypeFilter)) {
+    messageTypeOptions.push(messageTypeFilter);
+    messageTypeOptions.sort();
+  }
+  const filteredTrace = trace.filter(
+    (t) =>
+      (recordDir === 'all' || t.direction === recordDir) &&
+      (recordTypeFilter === 'all' || t.record_type === recordTypeFilter) &&
+      (messageTypeFilter === 'all' || t.message_type === messageTypeFilter),
+  );
 
   const copyControllerID = async () => {
     const value = status?.controller_id;
@@ -1461,23 +1482,49 @@ export default function App() {
                       </button>
                     ))}
                   </div>
+                  <select
+                    className="trace-select"
+                    aria-label="Filter by record type"
+                    value={recordTypeFilter}
+                    onChange={(e) => setRecordTypeFilter(e.target.value)}
+                  >
+                    <option value="all">All Record Types</option>
+                    {recordTypeOptions.map((type) => (
+                      <option key={type} value={type}>
+                        {type}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    className="trace-select"
+                    aria-label="Filter by message type"
+                    value={messageTypeFilter}
+                    onChange={(e) => setMessageTypeFilter(e.target.value)}
+                  >
+                    <option value="all">All Message Types</option>
+                    {messageTypeOptions.map((type) => (
+                      <option key={type} value={type}>
+                        {type}
+                      </option>
+                    ))}
+                  </select>
                   <button className="btn ghost small" onClick={() => void refreshTrace()}>
                     Refresh
                   </button>
                 </div>
               </div>
               {filteredTrace.length === 0 ? (
-                <div className="empty-inline">No records yet.</div>
+                <div className="empty-inline">{trace.length === 0 ? 'No records yet.' : 'No records match the current filters.'}</div>
               ) : (
                 <div className="table-wrap">
                   <table className="data-table">
                     <thead>
                       <tr>
-                        <th>#</th>
                         <th>Time</th>
                         <th>Dir</th>
                         <th>Device</th>
                         <th>Record Type</th>
+                        <th>Message Type</th>
                         <th className="num">Size</th>
                       </tr>
                     </thead>
@@ -1492,9 +1539,8 @@ export default function App() {
                             >
                               <td className="mono-cell">
                                 <span className="hist-caret">{open ? '▾' : '▸'}</span>
-                                {t.id}
+                                {fullTime(t.time)}
                               </td>
-                              <td className="mono-cell">{fullTime(t.time)}</td>
                               <td>
                                 <span className={`dir-pill ${t.direction}`}>
                                   {t.direction === 'in' ? 'In' : t.direction === 'out' ? 'Out' : t.direction}
@@ -1504,6 +1550,7 @@ export default function App() {
                                 {t.device_id || '-'}
                               </td>
                               <td className="mono-cell">{t.record_type}</td>
+                              <td className="mono-cell">{t.message_type || '-'}</td>
                               <td className="mono-cell num">{t.size} B</td>
                             </tr>
                             {open && (

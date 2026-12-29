@@ -106,6 +106,7 @@ func (s *Service) addTrace(item traceItem) {
 		FromID:      item.rec.GetFromId(),
 		ToID:        item.rec.GetToId(),
 		RecordType:  record.RecordTypeName(item.rec),
+		MessageType: msg.RecordMessageType(item.rec),
 		Size:        item.size,
 		ContentJSON: traceContent(item.rec),
 	})

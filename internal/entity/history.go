@@ -28,6 +28,7 @@ type TraceEntry struct {
 	FromID      string    `json:"from_id,omitempty"`
 	ToID        string    `json:"to_id,omitempty"`
 	RecordType  string    `json:"record_type"`
+	MessageType string    `json:"message_type,omitempty"`
 	Size        int       `json:"size"`
 	ContentJSON string    `json:"content_json,omitempty"`
 }

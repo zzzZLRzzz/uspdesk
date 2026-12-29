@@ -273,6 +273,79 @@ func PrettyJSON(m proto.Message) string {
 	return out.String()
 }
 
+// MsgTypeLabel returns the short display label for a USP message type, such as
+// GetReq or GetResp. Unknown values return an empty string.
+func MsgTypeLabel(t pb.Header_MsgType) string {
+	switch t {
+	case pb.Header_ERROR:
+		return "Error"
+	case pb.Header_GET:
+		return "GetReq"
+	case pb.Header_GET_RESP:
+		return "GetResp"
+	case pb.Header_NOTIFY:
+		return "Notify"
+	case pb.Header_NOTIFY_RESP:
+		return "NotifyResp"
+	case pb.Header_SET:
+		return "SetReq"
+	case pb.Header_SET_RESP:
+		return "SetResp"
+	case pb.Header_OPERATE:
+		return "OperateReq"
+	case pb.Header_OPERATE_RESP:
+		return "OperateResp"
+	case pb.Header_ADD:
+		return "AddReq"
+	case pb.Header_ADD_RESP:
+		return "AddResp"
+	case pb.Header_DELETE:
+		return "DeleteReq"
+	case pb.Header_DELETE_RESP:
+		return "DeleteResp"
+	case pb.Header_GET_SUPPORTED_DM:
+		return "GetSupportedDMReq"
+	case pb.Header_GET_SUPPORTED_DM_RESP:
+		return "GetSupportedDMResp"
+	case pb.Header_GET_INSTANCES:
+		return "GetInstancesReq"
+	case pb.Header_GET_INSTANCES_RESP:
+		return "GetInstancesResp"
+	case pb.Header_GET_SUPPORTED_PROTO:
+		return "GetSupportedProtocolReq"
+	case pb.Header_GET_SUPPORTED_PROTO_RESP:
+		return "GetSupportedProtocolResp"
+	case pb.Header_REGISTER:
+		return "Register"
+	case pb.Header_REGISTER_RESP:
+		return "RegisterResp"
+	case pb.Header_DEREGISTER:
+		return "Deregister"
+	case pb.Header_DEREGISTER_RESP:
+		return "DeregisterResp"
+	default:
+		return ""
+	}
+}
+
+// RecordMessageType returns the MsgTypeLabel for the usp.Msg carried in a
+// no_session_context record payload, or "" when the record carries no
+// decodable usp.Msg.
+func RecordMessageType(rec *pb.Record) string {
+	if rec == nil {
+		return ""
+	}
+	nsc, ok := rec.RecordType.(*pb.Record_NoSessionContext)
+	if !ok || len(nsc.NoSessionContext.GetPayload()) == 0 {
+		return ""
+	}
+	m := &pb.Msg{}
+	if err := proto.Unmarshal(nsc.NoSessionContext.GetPayload(), m); err != nil || m.Header == nil {
+		return ""
+	}
+	return MsgTypeLabel(m.Header.MsgType)
+}
+
 // ResponseKind classifies the body of a usp.Msg.
 type ResponseKind int
 
