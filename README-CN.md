@@ -13,6 +13,9 @@ uspdesk 是一款使用 Go 编写的轻量级桌面 USP Controller（TR-369）�
 
 ![Web 控制台](demo.png)
 
+https://github.com/user-attachments/assets/47ed375c-b290-4dfe-ad74-e112a1fd04b6
+
+
 ## 功能
 
 - 实现了 TR-369 USP 1.5 版本的 USP Controller。
