@@ -572,17 +572,6 @@ export default function App() {
   }, [tplEditorOpen, deletingTpl, deletingTplBusy]);
 
   useEffect(() => {
-    void refreshStatus();
-    void refreshDevices();
-    void refreshHistory();
-    const timer = window.setInterval(() => {
-      void refreshDevices();
-      void refreshHistory();
-    }, 2000);
-    return () => window.clearInterval(timer);
-  }, [refreshDevices, refreshHistory, refreshStatus]);
-
-  useEffect(() => {
     if (view !== 'trace') return;
     void refreshTrace();
     const timer = window.setInterval(() => void refreshTrace(), 1500);
