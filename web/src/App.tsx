@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 type Op =
   | 'get'
@@ -304,6 +304,317 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
     throw new Error(msg);
   }
   return data as T;
+}
+
+async function copyToClipboard(value: string): Promise<boolean> {
+  if (!value) return false;
+  try {
+    await navigator.clipboard.writeText(value);
+    return true;
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = value;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  }
+}
+
+function CopyIcon({ copied, size = 15 }: { copied: boolean; size?: number }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {copied ? (
+        <path d="M20 6 9 17l-5-5" />
+      ) : (
+        <>
+          <rect x="9" y="9" width="12" height="12" rx="2" />
+          <path d="M5 15V5a2 2 0 0 1 2-2h10" />
+        </>
+      )}
+    </svg>
+  );
+}
+
+function isJsonContainer(value: unknown): value is Record<string, unknown> | unknown[] {
+  return typeof value === 'object' && value !== null;
+}
+
+function collectContainerPaths(value: unknown, path = '$', out: string[] = []): string[] {
+  if (Array.isArray(value)) {
+    if (value.length) out.push(path);
+    value.forEach((item, index) => collectContainerPaths(item, `${path}[${index}]`, out));
+  } else if (isJsonContainer(value)) {
+    const entries = Object.entries(value);
+    if (entries.length) out.push(path);
+    for (const [key, item] of entries) collectContainerPaths(item, `${path}.${key}`, out);
+  }
+  return out;
+}
+
+function JsonPrimitive({ value }: { value: unknown }) {
+  if (typeof value === 'string') return <span className="jt-string">{JSON.stringify(value)}</span>;
+  if (typeof value === 'number') return <span className="jt-number">{String(value)}</span>;
+  if (typeof value === 'boolean') return <span className="jt-boolean">{String(value)}</span>;
+  if (value === null) return <span className="jt-null">null</span>;
+  return <span className="jt-null">{String(value)}</span>;
+}
+
+function JsonNode({
+  value,
+  label,
+  path,
+  comma,
+  depth,
+  collapsed,
+  onToggle,
+}: {
+  value: unknown;
+  label?: string;
+  path: string;
+  comma: boolean;
+  depth: number;
+  collapsed: Set<string>;
+  onToggle: (path: string) => void;
+}) {
+  const labelEl = label !== undefined && (
+    <>
+      <span className="jt-key">{JSON.stringify(label)}</span>
+      <span className="jt-punct">: </span>
+    </>
+  );
+
+  if (!isJsonContainer(value)) {
+    return (
+      <div className="jt-line" style={{ paddingLeft: depth * 14 }}>
+        <span className="jt-content">
+          {labelEl}
+          <JsonPrimitive value={value} />
+          {comma && <span className="jt-punct">,</span>}
+        </span>
+      </div>
+    );
+  }
+
+  const isArray = Array.isArray(value);
+  const entries: [string, unknown][] = isArray
+    ? value.map((item, index) => [String(index), item])
+    : Object.entries(value);
+  const open = isArray ? '[' : '{';
+  const close = isArray ? ']' : '}';
+
+  if (entries.length === 0) {
+    return (
+      <div className="jt-line" style={{ paddingLeft: depth * 14 }}>
+        <span className="jt-content">
+          {labelEl}
+          <span className="jt-punct">
+            {open}
+            {close}
+            {comma ? ',' : ''}
+          </span>
+        </span>
+      </div>
+    );
+  }
+
+  const isCollapsed = collapsed.has(path);
+  return (
+    <>
+      <div className="jt-line" style={{ paddingLeft: depth * 14 }}>
+        <button
+          type="button"
+          className="jt-toggle"
+          onClick={() => onToggle(path)}
+          aria-label={isCollapsed ? 'Expand' : 'Collapse'}
+        >
+          {isCollapsed ? '▸' : '▾'}
+        </button>
+        <span className="jt-content">
+          {labelEl}
+          <span className="jt-punct">{open}</span>
+          {isCollapsed && (
+            <>
+              <span className="jt-summary">
+                {' '}
+                … {entries.length} {isArray ? (entries.length === 1 ? 'item' : 'items') : entries.length === 1 ? 'key' : 'keys'}{' '}
+              </span>
+              <span className="jt-punct">
+                {close}
+                {comma ? ',' : ''}
+              </span>
+            </>
+          )}
+        </span>
+      </div>
+      {!isCollapsed && (
+        <>
+          {entries.map(([entryKey, entryValue], index) => (
+            <JsonNode
+              key={entryKey}
+              value={entryValue}
+              label={isArray ? undefined : entryKey}
+              path={isArray ? `${path}[${entryKey}]` : `${path}.${entryKey}`}
+              comma={index < entries.length - 1}
+              depth={depth + 1}
+              collapsed={collapsed}
+              onToggle={onToggle}
+            />
+          ))}
+          <div className="jt-line" style={{ paddingLeft: depth * 14 + 14 }}>
+            <span className="jt-content">
+              <span className="jt-punct">
+                {close}
+                {comma ? ',' : ''}
+              </span>
+            </span>
+          </div>
+        </>
+      )}
+    </>
+  );
+}
+
+function CopyablePre({
+  text,
+  placeholder = '(empty)',
+  className = '',
+}: {
+  text: string;
+  placeholder?: string;
+  className?: string;
+}) {
+  const [copied, setCopied] = useState(false);
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const timer = useRef<number | null>(null);
+
+  const parsed = useMemo(() => {
+    if (!text) return { ok: false as const, value: null };
+    try {
+      return { ok: true as const, value: JSON.parse(text) as unknown };
+    } catch {
+      return { ok: false as const, value: null };
+    }
+  }, [text]);
+
+  useEffect(() => {
+    setCollapsed(new Set());
+  }, [text]);
+
+  useEffect(
+    () => () => {
+      if (timer.current) window.clearTimeout(timer.current);
+    },
+    [],
+  );
+
+  const treeValue = parsed.ok && isJsonContainer(parsed.value) ? parsed.value : null;
+  const foldable = treeValue ? collectContainerPaths(treeValue).filter((path) => path !== '$') : [];
+  const allCollapsed = foldable.length > 0 && foldable.every((path) => collapsed.has(path));
+
+  const toggle = (path: string) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  };
+
+  const toggleAll = () => {
+    setCollapsed(allCollapsed ? new Set() : new Set(foldable));
+  };
+
+  const handleCopy = async () => {
+    if (!text) return;
+    const ok = await copyToClipboard(text);
+    if (!ok) return;
+    setCopied(true);
+    if (timer.current) window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setCopied(false), 1500);
+  };
+
+  return (
+    <div className="copyable-pre">
+      {text ? (
+        treeValue ? (
+          <div className={`json-view json-tree ${className}`.trim()}>
+            <JsonNode
+              value={treeValue}
+              path="$"
+              comma={false}
+              depth={0}
+              collapsed={collapsed}
+              onToggle={toggle}
+            />
+          </div>
+        ) : (
+          <pre className={`json-view ${className}`.trim()}>{text}</pre>
+        )
+      ) : (
+        <pre className={`json-view ${className}`.trim()}>{placeholder}</pre>
+      )}
+      <div className="pre-actions">
+        {foldable.length > 0 && (
+          <button
+            type="button"
+            className="copy-pre-btn"
+            onClick={toggleAll}
+            title={allCollapsed ? 'Expand all' : 'Collapse all'}
+            aria-label={allCollapsed ? 'Expand all' : 'Collapse all'}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              width="14"
+              height="14"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              {allCollapsed ? (
+                <>
+                  <path d="m7 15 5 5 5-5" />
+                  <path d="m7 9 5-5 5 5" />
+                </>
+              ) : (
+                <>
+                  <path d="m7 20 5-5 5 5" />
+                  <path d="m7 4 5 5 5-5" />
+                </>
+              )}
+            </svg>
+          </button>
+        )}
+        {text && (
+          <button
+            type="button"
+            className={`copy-pre-btn ${copied ? 'copied' : ''}`}
+            onClick={() => void handleCopy()}
+            title={copied ? 'Copied' : 'Copy'}
+            aria-label={copied ? 'Copied' : 'Copy'}
+          >
+            <CopyIcon copied={copied} size={14} />
+          </button>
+        )}
+      </div>
+    </div>
+  );
 }
 
 function fullTime(iso?: string): string {
@@ -992,18 +1303,7 @@ export default function App() {
   const copyControllerID = async () => {
     const value = status?.controller_id;
     if (!value) return;
-    try {
-      await navigator.clipboard.writeText(value);
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = value;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-    }
+    if (!(await copyToClipboard(value))) return;
     setControllerCopied(true);
     window.setTimeout(() => setControllerCopied(false), 1500);
   };
@@ -1038,36 +1338,7 @@ export default function App() {
                 title={controllerCopied ? 'Copied' : 'Copy Controller EID'}
                 aria-label="Copy Controller EID"
               >
-                {controllerCopied ? (
-                  <svg
-                    viewBox="0 0 24 24"
-                    width="15"
-                    height="15"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M20 6 9 17l-5-5" />
-                  </svg>
-                ) : (
-                  <svg
-                    viewBox="0 0 24 24"
-                    width="15"
-                    height="15"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <rect x="9" y="9" width="12" height="12" rx="2" />
-                    <path d="M5 15V5a2 2 0 0 1 2-2h10" />
-                  </svg>
-                )}
+                <CopyIcon copied={controllerCopied} />
               </button>
             </div>
             {infoOpen && (
@@ -1433,10 +1704,13 @@ export default function App() {
                           Request
                         </button>
                       </div>
-                      {resultTab === 'response' && <pre className="json-view">{responseBody || '(empty)'}</pre>}
-                      {resultTab === 'request' && (
-                        <pre className="json-view">{result.request_json || '(empty)'}</pre>
+                      {resultTab === 'response' && (
+                        <CopyablePre
+                          text={result.response_json && result.response_json.trim() !== '' ? result.response_json : ''}
+                          placeholder={responseBody || '(empty)'}
+                        />
                       )}
+                      {resultTab === 'request' && <CopyablePre text={result.request_json || ''} />}
                     </>
                   )}
                 </section>
@@ -1545,7 +1819,11 @@ export default function App() {
                             {open && (
                               <tr className="trace-detail-row">
                                 <td colSpan={6}>
-                                  <pre className="json-view small">{t.content_json || '(no content)'}</pre>
+                                  <CopyablePre
+                                    text={t.content_json || ''}
+                                    placeholder="(no content)"
+                                    className="small"
+                                  />
                                 </td>
                               </tr>
                             )}
@@ -1646,15 +1924,15 @@ export default function App() {
                             <div className="hist-json-grid">
                               <div>
                                 <h4>Request</h4>
-                                <pre className="json-view small">{h.request_json || '(empty)'}</pre>
+                                <CopyablePre text={h.request_json || ''} className="small" />
                               </div>
                               <div>
                                 <h4>Result</h4>
-                                <pre className="json-view small">
-                                  {h.response_json && h.response_json.trim() !== ''
-                                    ? h.response_json
-                                    : h.error_msg || '(no response)'}
-                                </pre>
+                                <CopyablePre
+                                  text={h.response_json && h.response_json.trim() !== '' ? h.response_json : ''}
+                                  placeholder={h.error_msg || '(no response)'}
+                                  className="small"
+                                />
                               </div>
                             </div>
                           </div>

@@ -918,6 +918,87 @@ button {
   white-space: pre-wrap;
 }
 
+.copyable-pre {
+  position: relative;
+}
+
+.copyable-pre .json-view {
+  padding-right: 76px;
+}
+
+.pre-actions {
+  position: absolute;
+  top: 7px;
+  right: 8px;
+  display: flex;
+  gap: 4px;
+}
+
+.copy-pre-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--muted);
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.copy-pre-btn:hover {
+  border-color: #b6c2d2;
+  background: #fbfcfe;
+  color: var(--ink);
+}
+
+.copy-pre-btn.copied {
+  border-color: #9fd3b5;
+  background: #eefaf2;
+  color: #1f7a4d;
+}
+
+.json-tree {
+  white-space: normal;
+  font-family: var(--mono);
+}
+
+.jt-line {
+  display: flex;
+  align-items: flex-start;
+}
+
+.jt-toggle {
+  flex: none;
+  width: 14px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.jt-toggle:hover {
+  color: var(--ink);
+}
+
+.jt-content {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.jt-punct,
+.jt-summary {
+  color: inherit;
+}
+
 /* trace */
 .table-wrap {
   border: 1px solid var(--line);
