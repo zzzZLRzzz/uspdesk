@@ -13,6 +13,9 @@ Use cases:
 
 ![Web console](demo.png)
 
+https://github.com/user-attachments/assets/e03f866c-bfec-49bc-9741-27d9732385e1
+
+
 ## Features
 
 - Implements a TR-369 USP 1.5 Controller.
